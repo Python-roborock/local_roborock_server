@@ -274,7 +274,7 @@ def _secret_value(section: dict[str, object], key: str, field_name: str, config_
     A relative file path is resolved against the directory of the config file.
     Setting both forms is an error, because it is unclear which one should win.
     """
-    inline = str(section.get(key, "") or "").strip()
+    inline = str(section.get(key, "")).strip()
     file_value = str(section.get(f"{key}_file", "") or "").strip()
     if not file_value:
         return inline

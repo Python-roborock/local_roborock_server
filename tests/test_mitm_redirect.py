@@ -276,3 +276,28 @@ def test_host_only_local_api_still_defaults_to_555(monkeypatch) -> None:
 
     assert (host, port) == ("api-rr.example.com", 555)
     assert env_authority == "api-rr.example.com:555"
+
+
+def test_local_sync_secret_is_read_from_session_secret_file(monkeypatch, tmp_path) -> None:
+    mitm_redirect = _load_mitm_redirect(monkeypatch)
+    monkeypatch.setattr(mitm_redirect, "SCRIPT_DIR", str(tmp_path))
+    (tmp_path / "secrets").mkdir()
+    (tmp_path / "secrets" / "session_secret").write_text("file-secret\n", encoding="utf-8")
+    (tmp_path / "config.toml").write_text(
+        '[admin]\nsession_secret_file = "secrets/session_secret"\n',
+        encoding="utf-8",
+    )
+
+    assert mitm_redirect._load_local_sync_secret() == "file-secret"
+
+
+def test_unreadable_session_secret_file_is_reported(monkeypatch, tmp_path, capsys) -> None:
+    mitm_redirect = _load_mitm_redirect(monkeypatch)
+    monkeypatch.setattr(mitm_redirect, "SCRIPT_DIR", str(tmp_path))
+    (tmp_path / "config.toml").write_text(
+        '[admin]\nsession_secret_file = "missing"\n',
+        encoding="utf-8",
+    )
+
+    assert mitm_redirect._load_local_sync_secret() == ""
+    assert "could not read admin.session_secret_file" in capsys.readouterr().err

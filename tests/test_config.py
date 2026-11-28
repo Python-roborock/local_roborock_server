@@ -625,3 +625,9 @@ def test_secret_file_reports_missing_and_empty_files(tmp_path):
     (tmp_path / "session_secret").write_text("\n", encoding="utf-8")
     with pytest.raises(ValueError, match="admin.session_secret_file is empty"):
         load_config(path)
+
+
+def test_inline_numeric_secret_keeps_its_value(tmp_path):
+    path = write_release_config(tmp_path)
+    path.write_text(path.read_text(encoding="utf-8").replace("[network]\n", "[network]\nmqtt_password = 0\n"))
+    assert load_config(path).network.mqtt_password == "0"

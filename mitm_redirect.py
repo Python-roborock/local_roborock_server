@@ -16,6 +16,7 @@ import json
 import os
 import re
 import ssl
+import sys
 import tomllib
 from urllib.parse import urlsplit
 from urllib.error import HTTPError
@@ -341,7 +342,21 @@ def _load_local_sync_secret() -> str:
     admin = parsed.get("admin")
     if not isinstance(admin, dict):
         return ""
-    return str(admin.get("session_secret") or "").strip()
+    secret_file = str(admin.get("session_secret_file") or "").strip()
+    if not secret_file:
+        return str(admin.get("session_secret") or "").strip()
+    # A relative path is resolved against the directory of the config file,
+    # in the same way as the server does it.
+    secret_path = os.path.join(os.path.dirname(config_path), secret_file)
+    try:
+        with open(secret_path, encoding="utf-8") as handle:
+            return handle.read().strip()
+    except OSError as exc:
+        print(
+            f"[SYNC] could not read admin.session_secret_file {secret_path}: {exc.strerror}",
+            file=sys.stderr,
+        )
+        return ""
 
 
 def load(loader) -> None:
@@ -662,7 +677,6 @@ def _rewrite_value(text: str) -> str:
 if __name__ == "__main__":
     import argparse
     import subprocess
-    import sys
 
     parser = argparse.ArgumentParser(
         description="Launch mitmweb with Roborock traffic interception.",
