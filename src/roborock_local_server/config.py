@@ -268,8 +268,33 @@ def _matter_key_proxy_enabled(from_file: bool) -> bool:
     return from_file
 
 
+def _secret_value(section: dict[str, object], key: str, field_name: str, config_root: Path) -> str:
+    """Return a secret given either inline as ``key`` or by path as ``key_file``.
+
+    A relative file path is resolved against the directory of the config file.
+    Setting both forms is an error, because it is unclear which one should win.
+    """
+    inline = str(section.get(key, "") or "").strip()
+    file_value = str(section.get(f"{key}_file", "") or "").strip()
+    if not file_value:
+        return inline
+    if inline:
+        raise ValueError(f"{field_name} and {field_name}_file cannot both be set")
+    secret_path = Path(file_value)
+    if not secret_path.is_absolute():
+        secret_path = config_root / secret_path
+    try:
+        secret = secret_path.read_text(encoding="utf-8").strip()
+    except OSError as exc:
+        raise ValueError(f"{field_name}_file could not be read: {secret_path} ({exc.strerror})") from exc
+    if not secret:
+        raise ValueError(f"{field_name}_file is empty: {secret_path}")
+    return secret
+
+
 def load_config(path: str | Path) -> AppConfig:
     config_path = Path(path).resolve()
+    config_root = config_path.parent
     parsed = tomllib.loads(config_path.read_text(encoding="utf-8"))
 
     network = _get_section(parsed, "network")
@@ -319,10 +344,10 @@ def load_config(path: str | Path) -> AppConfig:
                 mqtt_tls_port,
             ),
             region=str(network.get("region", "us")).strip().lower() or "us",
-            localkey=str(network.get("localkey", "")).strip(),
+            localkey=_secret_value(network, "localkey", "network.localkey", config_root),
             duid=str(network.get("duid", "")).strip(),
             mqtt_username=str(network.get("mqtt_username", "")).strip(),
-            mqtt_password=str(network.get("mqtt_password", "")).strip(),
+            mqtt_password=_secret_value(network, "mqtt_password", "network.mqtt_password", config_root),
             mqtt_client_id=str(network.get("mqtt_client_id", "")).strip(),
             trusted_proxies=_as_trusted_proxies(
                 network.get("trusted_proxies"),
@@ -369,14 +394,20 @@ def load_config(path: str | Path) -> AppConfig:
         ),
         matter=MatterConfig(key_proxy=_matter_key_proxy_enabled(_as_bool(matter.get("key_proxy"), False))),
         admin=AdminConfig(
-            password_hash=_require_non_empty(admin.get("password_hash"), "admin.password_hash"),
-            session_secret=_require_non_empty(admin.get("session_secret"), "admin.session_secret"),
+            password_hash=_require_non_empty(
+                _secret_value(admin, "password_hash", "admin.password_hash", config_root),
+                "admin.password_hash",
+            ),
+            session_secret=_require_non_empty(
+                _secret_value(admin, "session_secret", "admin.session_secret", config_root),
+                "admin.session_secret",
+            ),
             session_ttl_seconds=_as_int(admin.get("session_ttl_seconds"), "admin.session_ttl_seconds", 86400),
             protocol_auth_enabled=_as_bool(admin.get("protocol_auth_enabled"), True),
             new_connections_enabled=_as_bool(admin.get("new_connections_enabled"), True),
             protocol_login_email=_require_non_empty(admin.get("protocol_login_email"), "admin.protocol_login_email"),
             protocol_login_pin_hash=_require_non_empty(
-                admin.get("protocol_login_pin_hash"),
+                _secret_value(admin, "protocol_login_pin_hash", "admin.protocol_login_pin_hash", config_root),
                 "admin.protocol_login_pin_hash",
             ),
         ),
@@ -385,7 +416,7 @@ def load_config(path: str | Path) -> AppConfig:
             host=str(turn.get("host", "")).strip(),
             port=_as_port(turn.get("port"), "turn.port", 3478),
             username=str(turn.get("username", "") or ("roborock" if turn_mode == "provided" else "")).strip(),
-            password=str(turn.get("password", "")).strip(),
+            password=_secret_value(turn, "password", "turn.password", config_root),
             realm=str(turn.get("realm", "") or turn.get("host", "")).strip(),
             ttl=_as_int(turn.get("ttl"), "turn.ttl", 86400),
         ),

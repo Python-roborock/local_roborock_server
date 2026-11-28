@@ -557,3 +557,71 @@ def test_load_config_rejects_invalid_trusted_proxy(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError, match="network.trusted_proxies entry 'traefik'"):
         load_config(config_file)
+
+
+def _move_inline_secret_to_file(config_path: Path, key: str, file_name: str) -> str:
+    """Replace an inline ``key = "..."`` line with ``key_file`` and return the moved value."""
+    lines = config_path.read_text(encoding="utf-8").splitlines()
+    for index, line in enumerate(lines):
+        name, separator, value = line.partition("=")
+        if separator and name.strip() == key:
+            secret = value.strip().strip('"')
+            lines[index] = f'{key}_file = "{file_name}"'
+            break
+    else:
+        raise AssertionError(f"{key} not found in {config_path}")
+    config_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return secret
+
+
+@pytest.mark.parametrize("key", ["password_hash", "session_secret", "protocol_login_pin_hash"])
+def test_admin_secrets_can_be_read_from_files(tmp_path, key):
+    path = write_release_config(tmp_path)
+    secret = _move_inline_secret_to_file(path, key, f"secrets/{key}")
+    (tmp_path / "secrets").mkdir()
+    (tmp_path / "secrets" / key).write_text(f"{secret}\n", encoding="utf-8")
+
+    assert getattr(load_config(path).admin, key) == secret
+
+
+def test_network_and_turn_secrets_can_be_read_from_absolute_files(tmp_path):
+    path = write_release_config(tmp_path)
+    secrets_dir = tmp_path / "elsewhere"
+    secrets_dir.mkdir()
+    for name, value in (("localkey", "abcdefghijklmnop"), ("mqtt_password", "mqtt-secret"), ("turn", "turn-secret")):
+        (secrets_dir / name).write_text(value, encoding="utf-8")
+    base = path.read_text(encoding="utf-8").replace(
+        "[network]\n",
+        f'[network]\nlocalkey_file = "{secrets_dir / "localkey"}"\n'
+        f'mqtt_password_file = "{secrets_dir / "mqtt_password"}"\n',
+    )
+    path.write_text(
+        base + f'\n[turn]\nmode="external"\nhost="relay.example"\nusername="relay"\npassword_file="{secrets_dir / "turn"}"\n',
+        encoding="utf-8",
+    )
+
+    config = load_config(path)
+    assert config.network.localkey == "abcdefghijklmnop"
+    assert config.network.mqtt_password == "mqtt-secret"
+    assert config.turn.password == "turn-secret"
+
+
+def test_secret_file_rejects_inline_value_alongside(tmp_path):
+    path = write_release_config(tmp_path)
+    (tmp_path / "session_secret").write_text("x" * 32, encoding="utf-8")
+    path.write_text(
+        path.read_text(encoding="utf-8").replace("[admin]\n", '[admin]\nsession_secret_file = "session_secret"\n'),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="admin.session_secret and admin.session_secret_file cannot both be set"):
+        load_config(path)
+
+
+def test_secret_file_reports_missing_and_empty_files(tmp_path):
+    path = write_release_config(tmp_path)
+    _move_inline_secret_to_file(path, "session_secret", "session_secret")
+    with pytest.raises(ValueError, match="admin.session_secret_file could not be read"):
+        load_config(path)
+    (tmp_path / "session_secret").write_text("\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="admin.session_secret_file is empty"):
+        load_config(path)
