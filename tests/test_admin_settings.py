@@ -1,0 +1,62 @@
+import json
+from pathlib import Path
+
+import pytest
+
+from roborock_local_server.admin_settings import AdminSettingsStore
+
+CONFIG_DEFAULTS = {"protocol_auth_enabled": True, "new_connections_enabled": True}
+
+
+def test_without_stored_value_the_config_value_is_used(tmp_path: Path) -> None:
+    store = AdminSettingsStore(tmp_path / "admin_settings.json", CONFIG_DEFAULTS)
+    assert store.effective("protocol_auth_enabled", True) is True
+    assert store.effective("new_connections_enabled", False) is False
+    assert not store.path.exists()
+
+
+def test_stored_value_applies_only_while_config_value_is_unchanged(tmp_path: Path) -> None:
+    path = tmp_path / "state" / "admin_settings.json"
+    AdminSettingsStore(path, CONFIG_DEFAULTS).set("new_connections_enabled", False, config_value=True)
+
+    reloaded = AdminSettingsStore(path, CONFIG_DEFAULTS)
+    assert reloaded.effective("new_connections_enabled", True) is False
+    assert reloaded.effective("new_connections_enabled", False) is False
+    assert reloaded.effective("protocol_auth_enabled", True) is True
+    assert json.loads(path.read_text(encoding="utf-8")) == {
+        "new_connections_enabled": {"config_value": True, "value": False},
+    }
+    assert [entry.name for entry in path.parent.iterdir()] == ["admin_settings.json"]
+
+
+def test_unknown_setting_names_are_rejected(tmp_path: Path) -> None:
+    store = AdminSettingsStore(tmp_path / "admin_settings.json", CONFIG_DEFAULTS)
+    with pytest.raises(KeyError):
+        store.set("session_ttl_seconds", True, config_value=False)
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "{not json",
+        "[]",
+        '{"protocol_auth_enabled": {"value": "false", "config_value": true}}',
+        '{"protocol_auth_enabled": {"value": false}}',
+    ],
+)
+def test_invalid_file_fails_loudly_instead_of_reopening_access(tmp_path: Path, content: str) -> None:
+    path = tmp_path / "admin_settings.json"
+    path.write_text(content, encoding="utf-8")
+    with pytest.raises(ValueError, match="admin_settings.json"):
+        AdminSettingsStore(path, CONFIG_DEFAULTS)
+
+
+def test_stale_value_is_discarded_when_config_changes(tmp_path: Path) -> None:
+    path = tmp_path / "admin_settings.json"
+    AdminSettingsStore(path, CONFIG_DEFAULTS).set("new_connections_enabled", False, config_value=True)
+
+    changed = {**CONFIG_DEFAULTS, "new_connections_enabled": False}
+    assert AdminSettingsStore(path, changed).effective("new_connections_enabled", False) is False
+    assert json.loads(path.read_text(encoding="utf-8")) == {}
+
+    assert AdminSettingsStore(path, CONFIG_DEFAULTS).effective("new_connections_enabled", True) is True
