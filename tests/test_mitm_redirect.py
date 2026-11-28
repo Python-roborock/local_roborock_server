@@ -301,3 +301,18 @@ def test_unreadable_session_secret_file_is_reported(monkeypatch, tmp_path, capsy
 
     assert mitm_redirect._load_local_sync_secret() == ""
     assert "could not read admin.session_secret_file" in capsys.readouterr().err
+
+
+def test_session_secret_file_is_relative_to_the_symlinked_config_target(monkeypatch, tmp_path) -> None:
+    mitm_redirect = _load_mitm_redirect(monkeypatch)
+    script_dir = tmp_path / "script"
+    config_dir = tmp_path / "config"
+    script_dir.mkdir()
+    config_dir.mkdir()
+    (config_dir / "session_secret").write_text("target-secret\n", encoding="utf-8")
+    (script_dir / "session_secret").write_text("wrong-secret\n", encoding="utf-8")
+    (config_dir / "config.toml").write_text('[admin]\nsession_secret_file = "session_secret"\n', encoding="utf-8")
+    (script_dir / "config.toml").symlink_to(config_dir / "config.toml")
+    monkeypatch.setattr(mitm_redirect, "SCRIPT_DIR", str(script_dir))
+
+    assert mitm_redirect._load_local_sync_secret() == "target-secret"

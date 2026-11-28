@@ -346,8 +346,8 @@ def _load_local_sync_secret() -> str:
     if not secret_file:
         return str(admin.get("session_secret") or "").strip()
     # A relative path is resolved against the directory of the config file,
-    # in the same way as the server does it.
-    secret_path = os.path.join(os.path.dirname(config_path), secret_file)
+    # after following symbolic links, in the same way as the server does it.
+    secret_path = os.path.join(os.path.dirname(os.path.realpath(config_path)), secret_file)
     try:
         with open(secret_path, encoding="utf-8") as handle:
             return handle.read().strip()
