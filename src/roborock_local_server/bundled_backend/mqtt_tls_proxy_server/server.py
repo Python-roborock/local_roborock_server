@@ -35,6 +35,27 @@ _DEVICE_AUTH_REASONS = frozenset({"device_mqtt_user", "device_mqtt_recovered"})
 _CONN_CLOSED = "closed"
 
 
+def _shutdown_and_close(endpoint: socket.socket) -> None:
+    """Close a relay endpoint so a thread blocked in recv() on it wakes up.
+
+    close() alone does not interrupt a recv() blocked in another thread on Linux, so the
+    socket is shut down first. For an SSLSocket the plain socket shutdown is used:
+    SSLSocket.shutdown() clears the SSL object before shutting down, which would let the
+    other relay thread fall through to a plaintext recv/send on the same socket.
+    """
+    try:
+        if isinstance(endpoint, ssl.SSLSocket):
+            socket.socket.shutdown(endpoint, socket.SHUT_RDWR)
+        else:
+            endpoint.shutdown(socket.SHUT_RDWR)
+    except OSError:
+        pass
+    try:
+        endpoint.close()
+    except OSError:
+        pass
+
+
 class MqttTlsProxy:
     _MAX_FIRST_PACKET_BYTES = 1024 * 1024
     _TLS_HANDSHAKE_TIMEOUT_SECONDS = 10.0
@@ -125,10 +146,7 @@ class MqttTlsProxy:
         if endpoints is None:
             return
         for endpoint in endpoints:
-            try:
-                endpoint.close()
-            except OSError:
-                pass
+            _shutdown_and_close(endpoint)
 
     def _set_pending_onboarding_auth(self, conn_id: str, candidate: dict[str, str]) -> None:
         with self._lock:
@@ -910,14 +928,13 @@ class MqttTlsProxy:
                 for packet in self._extract_packets(frame_buf):
                     self._queue_trace_packet(conn_id, direction, packet)
                 dst.sendall(chunk)
-        except (OSError, ConnectionResetError, BrokenPipeError):
+        except (OSError, ValueError):
+            # ValueError: the other relay thread closed an SSL endpoint between
+            # SSLSocket.recv/sendall checking it and reading or writing.
             pass
         finally:
             for endpoint in (src, dst):
-                try:
-                    endpoint.close()
-                except OSError:
-                    pass
+                _shutdown_and_close(endpoint)
 
     def _handle_client(self, tls_conn: socket.socket | ssl.SSLSocket, addr: tuple[str, int]) -> None:
         conn_id = self._next_conn()
@@ -995,12 +1012,8 @@ class MqttTlsProxy:
             self._pop_conn_endpoints(conn_id)
             if not relay_started:
                 for endpoint in (tls_conn, backend):
-                    if endpoint is None:
-                        continue
-                    try:
-                        endpoint.close()
-                    except OSError:
-                        pass
+                    if endpoint is not None:
+                        _shutdown_and_close(endpoint)
             if self.runtime_state is not None:
                 self.runtime_state.record_mqtt_disconnect(conn_id=conn_id)
             # The trace worker may not have reached this connection's last packets yet, and
