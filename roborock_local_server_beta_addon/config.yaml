@@ -1,5 +1,5 @@
 name: Roborock Local Server Beta
-version: "1.3.0-rc1"
+version: "1.3.0-rc2"
 slug: roborock_local_server_beta
 description: Opt-in prerelease testing of the next Roborock local server release.
 stage: experimental

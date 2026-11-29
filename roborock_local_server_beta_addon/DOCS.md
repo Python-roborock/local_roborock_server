@@ -1,6 +1,6 @@
 # Roborock Local Server Beta
 
-This is an opt-in prerelease for testing the next release. Version `1.3.0-rc1`
+This is an opt-in prerelease for testing the next release. Version `1.3.0-rc2`
 contains everything merged since `1.2.1`; see the changelog for the list.
 
 The stable **Roborock Local Server** add-on remains on `1.2.1`. Installing or
@@ -9,7 +9,7 @@ with its own settings, cloud import, keys, and persistent `/data` directory.
 
 ## Installing
 
-1. Wait until the `v1.3.0-rc1` GitHub prerelease has published its container image.
+1. Wait until the `v1.3.0-rc2` GitHub prerelease has published its container image.
 2. Back up the stable add-on, then stop it and disable **Start on boot**. Beta
    uses the same ports, so only one of them can run at a time.
 3. Install **Roborock Local Server Beta** from the add-on store, configure it the

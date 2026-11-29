@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.3.0-rc2
+
+Replaces `1.3.0-rc1`, whose release build failed, so no rc1 image was published. Includes everything listed under `1.3.0-rc1`, plus:
+
+Fixed:
+- Offline vacuums no longer show as online in the app when the app or Home Assistant keeps asking them for status. Only the vacuum's own MQTT traffic or login marks it online.
+- A failed routine run now returns a JSON error and is logged, instead of a plain-text 500 with nothing in the log.
+- Closing an MQTT connection could write a stray TLS record into the MQTT trace log, which later made routines fail to run.
+
 ## 1.3.0-rc1
 
 Prerelease of everything merged since `1.2.1`. The stable **Roborock Local Server** add-on stays on `1.2.1`.
