@@ -466,28 +466,42 @@ def test_server_cloud_region(tmp_path: Path, snapshot: dict | None, expected: st
     assert server_cloud_region(_make_context(tmp_path, region="ru")) == expected
 
 
-_US_A307_ZIP = "https://rrpkg-us.roborock.com/iot/plugin/us-a307.zip"
+def _region_zip(region: str, model: str) -> str:
+    return f"https://rrpkg-{region}.roborock.com/iot/plugin/{region}-{model}.zip"
+
+
+def _add_region_catalog(monkeypatch, region: str, product_ids: dict[str, int], without_record: tuple = ()) -> None:
+    """Add a built-in catalog for a region, for the length of one test.
+
+    Add catalogs only through this helper. It also empties _MERGED_CATALOGS, so
+    catalog_for_region merges the new catalog in.
+    """
+    from shared import device_plugin_catalog
+
+    catalog = device_plugin_catalog.catalog_from_data(
+        region,
+        {
+            "products": {model: {"id": product_id} for model, product_id in product_ids.items()},
+            "appplugin": [
+                {"version": 1, "url": _region_zip(region, model), "productid": product_id}
+                for model, product_id in product_ids.items()
+                if model not in without_record
+            ],
+        },
+    )
+    monkeypatch.setitem(device_plugin_catalog.CATALOGS, region, catalog)
+    monkeypatch.setattr(device_plugin_catalog, "_MERGED_CATALOGS", {})
 
 
 def test_us_server_takes_ids_and_records_from_the_us_catalog(tmp_path: Path, monkeypatch) -> None:
-    from shared import device_plugin_catalog
-
-    us_catalog = device_plugin_catalog.catalog_from_data(
-        "us",
-        {
-            "products": {"roborock.vacuum.a307": {"id": 9263}},
-            "appplugin": [{"version": 1, "url": _US_A307_ZIP, "productid": 9263}],
-        },
-    )
-    monkeypatch.setitem(device_plugin_catalog.CATALOGS, "us", us_catalog)
-    monkeypatch.setattr(device_plugin_catalog, "_MERGED_CATALOGS", {})
+    _add_region_catalog(monkeypatch, "us", {"roborock.vacuum.a307": 9263})
     # Without an import, network.region decides, and it is us here.
     device = dict(_DEVICE, model="roborock.vacuum.a307", product_id="4J89YHjAc2uUG9W0HLxKPP")
 
     [product] = _v5_product_list(tmp_path, device)
 
     assert product["id"] == 9263
-    assert _plugin_sources(tmp_path, 9263) == [(9263, _US_A307_ZIP)]
+    assert _plugin_sources(tmp_path, 9263) == [(9263, _region_zip("us", "roborock.vacuum.a307"))]
 
 
 def test_merged_catalog_is_built_once_per_region() -> None:
@@ -508,28 +522,6 @@ def test_us_import_without_us_catalog_gets_the_eu_catalog_by_model(tmp_path: Pat
 
     assert product["id"] == 263
     assert _plugin_sources(tmp_path, 263) == [(263, _built_in_source("roborock.vacuum.a307"))]
-
-
-def _region_zip(region: str, model: str) -> str:
-    return f"https://rrpkg-{region}.roborock.com/iot/plugin/{region}-{model}.zip"
-
-
-def _add_region_catalog(monkeypatch, region: str, product_ids: dict[str, int], without_record: tuple = ()) -> None:
-    from shared import device_plugin_catalog
-
-    catalog = device_plugin_catalog.catalog_from_data(
-        region,
-        {
-            "products": {model: {"id": product_id} for model, product_id in product_ids.items()},
-            "appplugin": [
-                {"version": 1, "url": _region_zip(region, model), "productid": product_id}
-                for model, product_id in product_ids.items()
-                if model not in without_record
-            ],
-        },
-    )
-    monkeypatch.setitem(device_plugin_catalog.CATALOGS, region, catalog)
-    monkeypatch.setattr(device_plugin_catalog, "_MERGED_CATALOGS", {})
 
 
 def test_model_missing_from_the_region_catalog_gets_the_eu_record(tmp_path: Path, monkeypatch) -> None:
