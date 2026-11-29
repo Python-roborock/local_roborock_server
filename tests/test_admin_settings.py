@@ -84,3 +84,23 @@ def test_rename_is_flushed_to_disk(tmp_path: Path, monkeypatch) -> None:
     )
 
     assert events == ["fsync", "replace", "fsync"]
+
+
+def test_failed_directory_sync_keeps_memory_and_file_in_step(tmp_path: Path, monkeypatch) -> None:
+    path = tmp_path / "admin_settings.json"
+    store = AdminSettingsStore(path, CONFIG_DEFAULTS)
+
+    def failing_sync() -> None:
+        raise OSError(5, "directory fsync failed")
+
+    monkeypatch.setattr(store, "_sync_directory", failing_sync)
+    with pytest.raises(OSError):
+        store.set("new_connections_enabled", False, config_value=True)
+    assert store.effective("new_connections_enabled", True) is False
+
+    monkeypatch.undo()
+    store.set("protocol_auth_enabled", False, config_value=True)
+    assert json.loads(path.read_text(encoding="utf-8")) == {
+        "new_connections_enabled": {"config_value": True, "value": False},
+        "protocol_auth_enabled": {"config_value": True, "value": False},
+    }

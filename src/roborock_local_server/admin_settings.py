@@ -39,7 +39,7 @@ class AdminSettingsStore:
             if config_values.get(name) == entry["config_value"]
         }
         if self._overrides != loaded:
-            self._write(self._overrides)
+            self._save(self._overrides)
 
     @property
     def path(self) -> Path:
@@ -90,13 +90,23 @@ class AdminSettingsStore:
         with self._lock:
             updated = dict(self._overrides)
             updated[name] = {"value": bool(value), "config_value": bool(config_value)}
-            self._write(updated)
-            self._overrides = updated
+            self._save(updated)
 
     @staticmethod
     def _check_name(name: str) -> None:
         if name not in RUNTIME_ADMIN_SETTINGS:
             raise KeyError(f"{name} is not a runtime admin setting")
+
+    def _save(self, overrides: dict[str, dict[str, bool]]) -> None:
+        """Write the overrides and keep the in-memory copy equal to the file.
+
+        The in-memory copy is updated as soon as the file has been replaced,
+        before the directory is synced. If the sync fails, the error is still
+        raised, but the next write starts from what is actually on disk.
+        """
+        self._write(overrides)
+        self._overrides = overrides
+        self._sync_directory()
 
     def _write(self, overrides: dict[str, dict[str, bool]]) -> None:
         self._path.parent.mkdir(parents=True, exist_ok=True)
@@ -116,7 +126,6 @@ class AdminSettingsStore:
         except BaseException:
             temporary.unlink(missing_ok=True)
             raise
-        self._sync_directory()
 
     def _sync_directory(self) -> None:
         """Flush the rename to disk, so that a power failure cannot undo it."""
