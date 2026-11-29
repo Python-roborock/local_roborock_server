@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -60,3 +61,26 @@ def test_stale_value_is_discarded_when_config_changes(tmp_path: Path) -> None:
     assert json.loads(path.read_text(encoding="utf-8")) == {}
 
     assert AdminSettingsStore(path, CONFIG_DEFAULTS).effective("new_connections_enabled", True) is True
+
+
+def test_rename_is_flushed_to_disk(tmp_path: Path, monkeypatch) -> None:
+    events: list[str] = []
+    real_replace = os.replace
+    real_fsync = os.fsync
+
+    def replace(source, destination):
+        events.append("replace")
+        real_replace(source, destination)
+
+    def fsync(descriptor):
+        events.append("fsync")
+        real_fsync(descriptor)
+
+    monkeypatch.setattr(os, "replace", replace)
+    monkeypatch.setattr(os, "fsync", fsync)
+
+    AdminSettingsStore(tmp_path / "admin_settings.json", CONFIG_DEFAULTS).set(
+        "new_connections_enabled", False, config_value=True
+    )
+
+    assert events == ["fsync", "replace", "fsync"]

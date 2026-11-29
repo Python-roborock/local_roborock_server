@@ -116,3 +116,12 @@ class AdminSettingsStore:
         except BaseException:
             temporary.unlink(missing_ok=True)
             raise
+        self._sync_directory()
+
+    def _sync_directory(self) -> None:
+        """Flush the rename to disk, so that a power failure cannot undo it."""
+        descriptor = os.open(self._path.parent, os.O_RDONLY)
+        try:
+            os.fsync(descriptor)
+        finally:
+            os.close(descriptor)
