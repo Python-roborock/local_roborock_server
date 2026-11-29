@@ -76,7 +76,7 @@ The add-on does not automatically rewrite Home Assistant's Roborock integration 
 
 ### Switching From Beta To Stable
 
-The Beta add-on carries the `1.3.0-rc1` prerelease. The stable release is `1.2.1`, in **Roborock Local Server**.
+The Beta add-on carries the `1.3.0-rc2` prerelease. The stable release is `1.2.1`, in **Roborock Local Server**.
 Back up Beta before switching, then stop it and disable **Start on boot** before
 starting stable on the same ports.
 

@@ -62,7 +62,7 @@ If you need the MITM protocol sync secret for the Roborock app flow, sign in to 
 
 ### Beta add-on
 
-**Roborock Local Server Beta** carries the `1.3.0-rc1` prerelease for testing.
+**Roborock Local Server Beta** carries the `1.3.0-rc2` prerelease for testing.
 Install **Roborock Local Server** for the stable `1.2.1` release.
 
 Beta and stable keep separate data. See [switching from Beta to stable](updating.md#switching-from-beta-to-stable)
