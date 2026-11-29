@@ -35,13 +35,19 @@ _DEVICE_AUTH_REASONS = frozenset({"device_mqtt_user", "device_mqtt_recovered"})
 _CONN_CLOSED = "closed"
 
 
-def _shutdown_and_close(endpoint: socket.socket) -> None:
-    """Close a relay endpoint so a thread blocked in recv() on it wakes up.
+def _shutdown_endpoint(endpoint: socket.socket) -> None:
+    """Shut a relay endpoint down so a thread blocked in recv() or send() on it wakes up.
 
     close() alone does not interrupt a recv() blocked in another thread on Linux, so the
-    socket is shut down first. For an SSLSocket the plain socket shutdown is used:
+    socket is shut down. For an SSLSocket the plain socket shutdown is used:
     SSLSocket.shutdown() clears the SSL object before shutting down, which would let the
     other relay thread fall through to a plaintext recv/send on the same socket.
+
+    This does not close the socket. Its file descriptor must stay allocated until every
+    thread that may still be using the socket has finished: once it is closed the kernel
+    hands the same number to the next file or socket opened (typically the decode log the
+    trace worker opens per line), and an SSL write already in flight in the other relay
+    thread then lands in that file as a raw TLS record.
     """
     try:
         if isinstance(endpoint, ssl.SSLSocket):
@@ -50,6 +56,9 @@ def _shutdown_and_close(endpoint: socket.socket) -> None:
             endpoint.shutdown(socket.SHUT_RDWR)
     except OSError:
         pass
+
+
+def _close_endpoint(endpoint: socket.socket) -> None:
     try:
         endpoint.close()
     except OSError:
@@ -145,8 +154,10 @@ class MqttTlsProxy:
         endpoints = self._pop_conn_endpoints(conn_id)
         if endpoints is None:
             return
+        # Only shut down: the relay threads may still be inside recv/send on these sockets.
+        # _handle_client closes them once both relay threads have exited.
         for endpoint in endpoints:
-            _shutdown_and_close(endpoint)
+            _shutdown_endpoint(endpoint)
 
     def _set_pending_onboarding_auth(self, conn_id: str, candidate: dict[str, str]) -> None:
         with self._lock:
@@ -938,13 +949,15 @@ class MqttTlsProxy:
             # SSLSocket.recv/sendall checking it and reading or writing.
             pass
         finally:
+            # Wake the other relay thread, but leave closing to _handle_client: closing here
+            # frees the fd while the other thread may still be about to write to it.
             for endpoint in (src, dst):
-                _shutdown_and_close(endpoint)
+                _shutdown_endpoint(endpoint)
 
     def _handle_client(self, tls_conn: socket.socket | ssl.SSLSocket, addr: tuple[str, int]) -> None:
         conn_id = self._next_conn()
         backend: socket.socket | None = None
-        relay_started = False
+        relay_threads: list[threading.Thread] = []
         self.logger.info(
             "[conn %s] backend connect %s:%d from %s:%d",
             conn_id,
@@ -1006,19 +1019,23 @@ class MqttTlsProxy:
                 daemon=True,
             )
             b2c = threading.Thread(target=self._relay, args=(backend, tls_conn, conn_id, "b2c", bytearray()), daemon=True)
-            relay_started = True
-            c2b.start()
-            b2c.start()
-            c2b.join()
-            b2c.join()
+            for thread in (c2b, b2c):
+                thread.start()
+                relay_threads.append(thread)
+            for thread in relay_threads:
+                thread.join()
         except Exception as exc:
             self.logger.error("[conn %s] connection error: %s", conn_id, exc)
         finally:
             self._pop_conn_endpoints(conn_id)
-            if not relay_started:
-                for endpoint in (tls_conn, backend):
-                    if endpoint is not None:
-                        _shutdown_and_close(endpoint)
+            endpoints = [endpoint for endpoint in (tls_conn, backend) if endpoint is not None]
+            for endpoint in endpoints:
+                _shutdown_endpoint(endpoint)
+            # Close only after both relay threads are gone, so no thread still holds the fds.
+            for thread in relay_threads:
+                thread.join()
+            for endpoint in endpoints:
+                _close_endpoint(endpoint)
             if self.runtime_state is not None:
                 self.runtime_state.record_mqtt_disconnect(conn_id=conn_id)
             # The trace worker may not have reached this connection's last packets yet, and
