@@ -19,6 +19,8 @@ The launcher now preflights that callback before starting `mitmweb`. If the `--l
 
 ### iPhone
 
+On macOS, the [iOS App Onboarding Wizard](ios_mitm_onboarding.md) guides server verification, certificate setup, login, and cleanup. The manual procedure is available below.
+
 1. Log out of the app on your phone.
 
 2. On a machine that is not running the server, run the MITM script:
@@ -167,6 +169,22 @@ Make sure you have the following installed:
 During `JNI_OnLoad`, `librrcodec.so` calls a verification function that retrieves the APK's signing certificate via `PackageManager.getPackageInfo()`, hashes it with `MessageDigest`, and compares it against a hardcoded value. If the hash doesn't match, it calls `Process.killProcess()`. The patch replaces the two `BL` (branch-link) instructions that call this function with `NOP`, so the check never runs. In the disassembly, these call sites are at VA `0x4bdcc` and `0x4c428`; in `patcher/patch_librrcodec.py`, the corresponding file offsets are `0x4adcc` and `0x4b428`. The crypto functions the app actually needs are unaffected.
 
 > **Note:** This patch has only been tested and confirmed working on Roborock app version **4.60.06**, against the `librrcodec.so` with build ID `becc35bc1a75903df1eae3f90b380ca5403d06cb`. If Roborock releases a new app version, the virtual addresses and file offsets may change and the patch script will need to be updated.
+
+---
+
+## Refreshing the Plugin List
+
+The official app downloads each device's screens as plugins, and the server hands it the list it saved from the cloud when you signed in. Newer robots can need newer plugins than that saved list holds. Refresh it without signing in again:
+
+```sh
+curl -c jar -X POST https://your-server/admin/api/login -H 'Content-Type: application/json' -d '{"password": "..."}'
+curl -b jar -X POST https://your-server/admin/api/cloud/refresh-plugins
+curl -b jar https://your-server/admin/api/cloud/plugins
+```
+
+The refresh reuses the login stored by the email-code sign-in and only replaces the plugin catalogs, with the product ids of every device on the account. The reply lists each plugin's version, API level and download URL. `GET /admin/api/cloud/plugins` shows what is stored now without asking the cloud.
+
+If the cloud rejects the stored login, or the snapshot predates this feature and has none, sign in again with the email code; that stores a login the refresh can use.
 
 ---
 

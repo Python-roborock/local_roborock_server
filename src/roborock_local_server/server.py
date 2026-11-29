@@ -24,13 +24,14 @@ import uvicorn
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 from .certs import CertificateManager
-from .bundled_backend.shared.constants import DEFAULT_PRODUCT_SCHEMA
+from .bundled_backend.shared.constants import DEFAULT_PRODUCT_SCHEMA, region_country
 from .bundled_backend.shared.data_helpers import utcnow_iso
 from .product_registry import resolve_product_metadata
 from .bundled_backend.shared.runtime_state import ONBOARDING_STEP_LABELS, REQUIRED_ONBOARDING_STEPS
 from .cloud import CloudImportManager
 from .config import AppConfig, AppPaths, load_config, resolve_paths
 from .log_retention import configure_jsonl_logging
+from . import matter_proxy
 from .turn_relay import EmbeddedTurnRelay
 from .standalone_admin import register_standalone_admin_routes
 from .backend import (
@@ -52,8 +53,13 @@ from .backend import (
     start_broker,
     strip_roborock_prefix,
 )
+from shared.http_helpers import with_route_headers
 from shared.inventory_io import atomic_write_inventory, inventory_transaction
 from shared.protocol_auth import ProtocolAuthStore
+from shared.schedule_runner import ScheduleRunner
+from shared.native_schedule_sync import NativeScheduleSync
+from shared.timer_rpc import TimerRpcInterceptor
+from https_server.routes.user.devices import jobs as schedule_jobs
 from https_server.routes.user.scene import validity as scene_validity
 from https_server.routes.auth.service import (
     build_login_data_response,
@@ -61,6 +67,7 @@ from https_server.routes.auth.service import (
     load_cloud_full_snapshot,
     with_current_server_urls,
 )
+from .bundled_backend.shared.device_snapshot_store import DeviceSnapshotStore, is_mower_model
 from .bundled_backend.shared.zone_ranges_store import ZoneRangesStore
 from .security import AdminSessionManager, verify_password
 
@@ -68,12 +75,6 @@ from .security import AdminSessionManager, verify_password
 ALL_HTTP_METHODS = ("GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS")
 PROTOCOL_AUTH_SYNC_PATH = "/internal/protocol/user-data"
 PROTOCOL_AUTH_SYNC_SECRET_HEADER = "x-local-sync-secret"
-_REGION_COUNTRY_CODE = {
-    "US": "1",
-    "CN": "86",
-    "EU": "49",
-    "RU": "7",
-}
 PROJECT_SUPPORT = {
     "title": "Support This Project",
     "text": (
@@ -254,6 +255,21 @@ class ManagedFastApiServer:
             await asyncio.sleep(0.05)
         raise RuntimeError("Timed out waiting for HTTPS server startup")
 
+    def reload_certificate(self, cert_file: Path, key_file: Path) -> None:
+        """Serve a new certificate to new connections without restarting the listener.
+
+        uvicorn hands its SSLContext to the asyncio server, which uses it for every new
+        handshake, so loading the new chain into that context takes effect at once.
+        Callers must pass a pair already checked with validate_certificate_pair: a failure
+        part-way through load_cert_chain can leave the context with a mismatched pair.
+        """
+        if not self._tls_enabled:
+            return
+        ssl_context = self._server.config.ssl if self._server is not None else None
+        if ssl_context is None:
+            raise RuntimeError("HTTPS server is not running")
+        ssl_context.load_cert_chain(str(cert_file), str(key_file))
+
     async def stop(self) -> None:
         if self._server is not None:
             self._server.should_exit = True
@@ -348,6 +364,7 @@ class ReleaseSupervisor:
         self.config = config
         self.paths = paths
         self.enable_standalone_admin = bool(enable_standalone_admin)
+        self._matter_limiter = matter_proxy.RateLimiter()
 
         self.root_logger = logging.getLogger("roborock_local_server")
         self.root_logger.setLevel(logging.INFO)
@@ -362,6 +379,8 @@ class ReleaseSupervisor:
         self._mqtt_proxy: MqttTlsProxy | None = None
         self._http_server: ManagedFastApiServer | None = None
         self._renew_task: asyncio.Task[None] | None = None
+        self._schedule_task: asyncio.Task[None] | None = None
+        self._schedule_sync_task: asyncio.Task[None] | None = None
         self._stop_event = asyncio.Event()
 
         self.certificate_manager = CertificateManager(config=config, paths=paths)
@@ -438,11 +457,6 @@ class ReleaseSupervisor:
             mqtt_backend_port=self.config.broker.port,
         )
         self.runtime_credentials.sync_inventory()
-        recovered_device_passwords = self.runtime_credentials.backfill_device_mqtt_passwords(
-            self.paths.runtime_dir / "mqtt_server.log"
-        )
-        if recovered_device_passwords:
-            self.root_logger.info("Recovered %d device MQTT password(s) from mqtt_server.log", recovered_device_passwords)
 
         # Recover legacy state before retention trims oversized files or removes
         # backups, including when the user lowers the configured limits.
@@ -454,6 +468,7 @@ class ReleaseSupervisor:
                 backup_count=self.config.logging.backup_count,
             )
 
+        snapshot_store = DeviceSnapshotStore(self.paths.http_jsonl_path.parent)
         self.context = ServerContext(
             api_host=self.config.network.stack_fqdn,
             mqtt_host=self.config.network.stack_fqdn,
@@ -475,6 +490,7 @@ class ReleaseSupervisor:
             runtime_state=self.runtime_state,
             runtime_credentials=self.runtime_credentials,
             zone_ranges_store=zone_ranges_store,
+            snapshot_store=snapshot_store,
             timezone=self.config.network.timezone or None,
             turn_enabled=self.config.turn.mode != "disabled",
             turn_host=self.config.turn.host or self.config.network.stack_fqdn,
@@ -484,8 +500,36 @@ class ReleaseSupervisor:
             turn_realm=self.config.turn.realm or self.config.turn.host or self.config.network.stack_fqdn,
             turn_ttl=self.config.turn.ttl,
         )
+        # A robot that went quiet before this store existed still has its last words in the MQTT log.
+        threading.Thread(
+            target=self._seed_snapshots, args=(snapshot_store,), daemon=True, name="snapshot-seed",
+        ).start()
         self.endpoint_rules = default_endpoint_rules()
+        self.schedule_sync = NativeScheduleSync(self.context)
         self.app = self._create_app()
+
+    def _seed_snapshots(self, store: DeviceSnapshotStore) -> None:
+        def resolve_duid(did: str) -> str:
+            device = self.runtime_credentials.resolve_device(did=did)
+            return str(device.get("duid") or "") if device else ""
+
+        def is_mower(duid: str) -> bool:
+            device = self.runtime_credentials.resolve_device(duid=duid)
+            return is_mower_model(device.get("model") if device else "")
+
+        def is_own_topic(topic: str) -> bool:
+            # rr/d/i/<did>/<username>: the username must be the one the device with that did logs in with.
+            parts = topic.split("/")
+            device = self.runtime_credentials.resolve_device_by_mqtt_username(parts[4]) if len(parts) >= 5 else None
+            return device is not None and str(device.get("did") or "") == parts[3]
+
+        try:
+            added = store.seed_from_mqtt_jsonl(self.paths.mqtt_jsonl_path, resolve_duid, is_mower, is_own_topic)
+        except Exception:
+            self.root_logger.exception("Could not seed last-known device state from the MQTT log")
+            return
+        if added:
+            self.root_logger.info("Seeded last-known state for %d device(s) from the MQTT log", added)
 
     def _init_zone_ranges_store(self) -> ZoneRangesStore:
         store = ZoneRangesStore(self.paths.http_jsonl_path.parent)
@@ -581,22 +625,23 @@ class ReleaseSupervisor:
             self.config.admin.protocol_login_pin_hash,
         )
 
-    @staticmethod
-    def _default_country_code_for_region(region: str) -> str:
-        return _REGION_COUNTRY_CODE.get(str(region or "").upper(), "1")
-
     def _local_protocol_identity(self) -> dict[str, Any]:
         email = self._protocol_login_email()
         normalized_email = email.casefold()
         digest = hashlib.sha256(normalized_email.encode("utf-8")).hexdigest()
         uid = (int(digest[:12], 16) % 900_000_000) + 100_000_000
-        region_upper = self.config.network.region.upper()
+        region = self.config.network.region.lower()
+        region_upper = region.upper()
+        country, countrycode = region_country(region)
         return {
             "uid": uid,
             "rruid": f"rrls-{digest[:20]}",
             "email": email,
-            "country": region_upper,
-            "countrycode": self._default_country_code_for_region(region_upper),
+            # The app keeps "region" as RRUser.region. The device plugin needs
+            # it in fetchCountryInfo and retries forever without it.
+            "region": region,
+            "country": country,
+            "countrycode": countrycode,
             "nickname": "Local User",
             "hasPassword": True,
             "rriot": {
@@ -670,6 +715,7 @@ class ReleaseSupervisor:
             "/api/v1/appplugin",
             "/api/v1/plugins",
             "/api/v4/agreement/latest",
+            "/api/v4/app/agreement/latest",
         }
 
     @classmethod
@@ -1060,6 +1106,9 @@ class ReleaseSupervisor:
             "body_sha256": body_sha256,
             "remote": f"{client_host}:{client_port}",
         }
+        if matter_proxy.matches(clean_path, request.method):
+            matter_proxy.redact_log_entry(entry)
+            raw_path = clean_path
         if explicit_did:
             entry["did"] = explicit_did
         if explicit_pid:
@@ -1270,11 +1319,48 @@ class ReleaseSupervisor:
                 )
                 return JSONResponse(response_payload, status_code=status_code)
 
+        if self.config.matter.key_proxy and matter_proxy.matches(clean_path, request.method):
+            matter_query = matter_proxy.parse_query(request.url.query)
+            client_ip = request.client.host if request.client else ""
+            matched_id: str | None = None
+            if not self._matter_limiter.allow(client_ip):
+                proxied: Response = Response(content=b"", status_code=429)
+            elif not matter_proxy.query_is_acceptable(request.url.query):
+                proxied = Response(content=b"", status_code=400)
+            else:
+                matched_id = matter_proxy.known_device(self.runtime_state.vacuum_snapshot(), matter_query, client_ip)
+                if matched_id is None:
+                    proxied = Response(content=b"", status_code=403)
+                else:
+                    proxied = await matter_proxy.forward(request, self.config.network.region)
+            entry["route"] = "matter_key_proxy"
+            entry["response_meta"] = {"status_code": proxied.status_code, "bytes": len(proxied.body)}
+            try:
+                # Only the id the gate matched is recorded: other id keys in the query are unverified and must not create a robot.
+                self.runtime_state.record_http_event(
+                    event_time=str(entry["time"]),
+                    route_name="matter_key_proxy",
+                    clean_path=clean_path,
+                    raw_path=clean_path,
+                    method=request.method,
+                    host=host,
+                    remote=str(entry["remote"]),
+                    did=matched_id,
+                    pid=(explicit_pid or None) if matched_id else None,
+                    model=(explicit_model or None) if matched_id else None,
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("runtime_state record_http_event failed: %s", exc)
+            append_jsonl(self.context.http_jsonl, entry)
+            return proxied
+
         try:
             plugin_dispatch = await dispatch_plugin_zip_request(
                 clean_path=clean_path,
                 query_params=query_params,
                 runtime_dir=self.paths.runtime_dir,
+                context=self.context,
+                headers=request_headers,
             )
         except PluginZipDispatchError as exc:
             route_name = exc.route_name
@@ -1282,7 +1368,7 @@ class ReleaseSupervisor:
             error_payload = {
                 "success": False,
                 "code": 502,
-                "msg": "plugin_proxy_failed",
+                "msg": "voice_pkg_proxy_failed" if route_name == "voice_pkg_proxy" else "plugin_proxy_failed",
                 "data": {"source": plugin_source, "error": str(exc)},
             }
             entry["route"] = route_name
@@ -1351,14 +1437,20 @@ class ReleaseSupervisor:
             )
             return response
 
-        route_name, response_payload = resolve_route(
-            rules=self.endpoint_rules,
-            context=self.context,
-            clean_path=clean_path,
-            query_params=query_params,
-            body_params=body_params,
-            method=request.method,
-        )
+        if schedule_jobs.match_update(clean_path, request.method):
+            route_name = "update_schedule"
+            response_payload = await schedule_jobs.build_update_synced(
+                self.context, query_params, body_params, clean_path, self.schedule_sync,
+            )
+        else:
+            route_name, response_payload = resolve_route(
+                rules=self.endpoint_rules,
+                context=self.context,
+                clean_path=clean_path,
+                query_params=with_route_headers(query_params, request_headers),
+                body_params=body_params,
+                method=request.method,
+            )
         entry["route"] = route_name
         if route_name == "fw_createca":
             # Persist metadata, but retain the exact credential response sent to firmware.
@@ -1777,6 +1869,44 @@ class ReleaseSupervisor:
             )
             return True
 
+    def record_reported_firmware(self, device_id: str, firmware_version: str) -> bool:
+        """Store the firmware version a blind-onboarded vacuum reports over MQTT.
+
+        Onboarded records have no cloud ``fv``, so home data would otherwise fall back to a
+        placeholder. Cloud-imported records stay authoritative and are never rewritten here.
+        """
+        normalized_id = str(device_id or "").strip()
+        normalized_version = str(firmware_version or "").strip()
+        if not normalized_id or not normalized_version:
+            return False
+        with inventory_transaction(self.paths.inventory_path):
+            inventory = _load_inventory(self.paths.inventory_path)
+            devices = inventory.get("devices")
+            if not isinstance(devices, list):
+                return False
+            for existing in devices:
+                if not isinstance(existing, dict):
+                    continue
+                existing_ids = {
+                    str(existing.get(key) or "").strip()
+                    for key in ("duid", "did", "device_id", "deviceId")
+                }
+                if normalized_id not in existing_ids:
+                    continue
+                if existing.get("source") != "onboarding":
+                    return False
+                if str(existing.get("fv") or "").strip() == normalized_version:
+                    return False
+                existing["fv"] = normalized_version
+                atomic_write_inventory(self.paths.inventory_path, inventory)
+                self.root_logger.info(
+                    "recorded firmware %s reported by onboarded device id=%s",
+                    normalized_version,
+                    normalized_id,
+                )
+                return True
+        return False
+
     def clear_onboarding_session(self, *, session_id: str) -> dict[str, Any]:
         snapshot = self.runtime_state.onboarding_session_snapshot()
         normalized_session_id = str(session_id or "").strip()
@@ -1903,34 +2033,42 @@ class ReleaseSupervisor:
             runtime_state=self.runtime_state,
             runtime_credentials=self.runtime_credentials,
             zone_ranges_store=self.context.zone_ranges_store,
+            snapshot_store=self.context.snapshot_store,
             tls_enabled=self._uses_local_tls(),
             on_onboarding_credentials_learned=self.persist_active_onboarding_device,
+            on_device_firmware_reported=self.record_reported_firmware,
         )
         self._mqtt_proxy.start()
         self.runtime_state.set_service("mqtt_tls_proxy", running=True, required=True, enabled=True)
 
     async def reload_tls_services(self) -> None:
-        self.root_logger.info("Reloading TLS listeners after certificate update")
-        if self._http_server is not None:
-            self.runtime_state.set_service("https_server", running=False, required=True, enabled=True)
-            await self._http_server.stop()
-            self._http_server = None
-        if self._mqtt_proxy is not None:
-            self.runtime_state.set_service("mqtt_tls_proxy", running=False, required=True, enabled=True)
-            self._mqtt_proxy.stop()
-            self._mqtt_proxy = None
-        await self._start_http_server()
-        self._start_mqtt_proxy()
+        """Load the current certificate into the running HTTPS and MQTT TLS listeners.
+
+        The listeners keep running and keep their established connections (vacuums
+        reconnect slowly); only new handshakes get the new certificate. The cert/key pair
+        is validated first, so an invalid or half-written pair leaves the old one in place
+        and the change is retried on the next check.
+        """
+        with self.certificate_manager.certificate_snapshot() as snapshot:
+            if self._http_server is not None:
+                self._http_server.reload_certificate(snapshot.cert_file, snapshot.key_file)
+            if self._mqtt_proxy is not None:
+                self._mqtt_proxy.reload_certificate(snapshot.cert_file, snapshot.key_file)
+        self.certificate_manager.mark_certificate_applied()
+        self.root_logger.info("Reloaded TLS certificate for HTTPS and MQTT listeners")
+
+    async def _check_certificate(self) -> None:
+        try:
+            if self.certificate_manager.ensure_certificate():
+                await self.reload_tls_services()
+        except Exception as exc:  # noqa: BLE001
+            self.root_logger.warning("TLS certificate check failed; keeping the current certificate: %s", exc)
 
     async def _renew_loop(self) -> None:
         interval = max(3600, self.config.tls.renew_check_seconds)
         while not self._stop_event.is_set():
             await asyncio.sleep(interval)
-            try:
-                if self.certificate_manager.ensure_certificate():
-                    await self.reload_tls_services()
-            except Exception as exc:  # noqa: BLE001
-                self.root_logger.warning("TLS renewal check failed: %s", exc)
+            await self._check_certificate()
 
     async def start(self) -> None:
         for path in (self.paths.data_dir, self.paths.runtime_dir, self.paths.state_dir, self.paths.certs_dir, self.paths.acme_dir):
@@ -1962,12 +2100,17 @@ class ReleaseSupervisor:
             self.runtime_state.set_service("mqtt_backend_broker", running=True, required=True, enabled=True)
 
         if self.config.broker.enable_topic_bridge:
+            timer_rpc = TimerRpcInterceptor(self.context, default_timezone=self.config.network.timezone)
             self._topic_bridge = MqttTopicBridge(
                 host=self.config.broker.host,
                 port=self.config.broker.port,
                 logger=self.loggers["mqtt"],
                 runtime_state=self.runtime_state,
                 inventory_path=self.paths.inventory_path,
+                request_observer=self.schedule_sync.observe_request,
+                request_interceptor=timer_rpc,
+                response_rewriter=timer_rpc.merge_response,
+                request_fallback=timer_rpc.request_fallback,
             )
             await self._topic_bridge.start()
             self.runtime_state.set_service("mqtt_topic_bridge", running=True, required=False, enabled=True)
@@ -1994,13 +2137,35 @@ class ReleaseSupervisor:
             self.config.broker.port,
         )
 
-        if self._uses_local_tls() and self.config.tls.mode == "cloudflare_acme":
+        if self._uses_local_tls() and self.config.tls.mode in ("cloudflare_acme", "provided"):
             self._renew_task = asyncio.create_task(self._renew_loop(), name="tls-renew-loop")
+
+        schedule_runner = ScheduleRunner(self.context, default_timezone=self.config.network.timezone)
+        self._schedule_sync_task = asyncio.create_task(
+            self.schedule_sync.run(self._stop_event), name="native-schedule-sync",
+        )
+        self._schedule_task = asyncio.create_task(
+            schedule_runner.run(self._stop_event),
+            name="schedule-runner",
+        )
 
     async def stop(self) -> None:
         self._stop_event.set()
         self._turn_relay.stop()
         self._refresh_turn_health()
+        if self._schedule_sync_task is not None:
+            self._schedule_sync_task.cancel()
+            try:
+                await self._schedule_sync_task
+            except asyncio.CancelledError:
+                pass
+            self._schedule_sync_task = None
+        if self._schedule_task is not None:
+            self._schedule_task.cancel()
+            try:
+                await self._schedule_task
+            except asyncio.CancelledError:
+                pass
         if self._renew_task is not None:
             self._renew_task.cancel()
             try:
@@ -2011,6 +2176,8 @@ class ReleaseSupervisor:
             self.runtime_state.set_service("mqtt_tls_proxy", running=False, required=True, enabled=True)
             self._mqtt_proxy.stop()
             self._mqtt_proxy = None
+        if self.context.snapshot_store is not None:
+            self.context.snapshot_store.flush()
         if self._topic_bridge is not None:
             self.runtime_state.set_service(
                 "mqtt_topic_bridge",
