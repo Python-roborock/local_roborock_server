@@ -58,6 +58,7 @@ nav:
     - Mobile App Options: roborock_app.md
     - iOS App Onboarding Wizard: ios_mitm_onboarding.md
     - Camera (Live Video): camera.md
+    - Matter: matter.md
   - Reference:
     - Log Retention: logging.md
     - Last-Known State: last_known_state.md
