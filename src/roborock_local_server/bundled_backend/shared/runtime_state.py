@@ -352,20 +352,16 @@ class RuntimeState:
             vac["id_kind"] = id_kind or vac.get("id_kind", "")
             if did:
                 vac["did"] = did
-            vac["connected"] = True
-            vac["last_mqtt_at"] = now
-            vac["last_mqtt_topic"] = topic
-            vac["last_mqtt_direction"] = direction
-            vac["last_mqtt_payload_preview"] = payload_preview
-            vac["last_message_at"] = now
-            vac["last_message_source"] = "mqtt"
-            vac["last_mqtt_conn_id"] = conn_id
-            if conn is not None:
-                client_ip = str(conn.get("client_ip") or "")
-                if client_ip:
-                    vac["ips"].add(client_ip)
-                    vac["last_ip"] = client_ip
-            self._conn_to_vacuums.setdefault(conn_id, set()).add(device_id)
+            # Only the vacuum itself publishes on its rr/d/i/<did>/... topic. App and
+            # Home Assistant clients publish requests on rr/m/i/.../<duid> whether or not
+            # the vacuum is reachable, so that traffic must not mark the vacuum connected
+            # or tie it to the app's MQTT connection (it would then report online until
+            # the app disconnects).
+            if id_kind == "did" and direction == "c2b":
+                self._mark_vacuum_mqtt_connected_locked(vac, vac_key=device_id, conn_id=conn_id, conn=conn, now=now)
+                vac["last_mqtt_topic"] = topic
+                vac["last_mqtt_direction"] = direction
+                vac["last_mqtt_payload_preview"] = payload_preview
 
             self._record_pairing_mqtt_event_locked(
                 event_time=now,
@@ -373,6 +369,45 @@ class RuntimeState:
                 duid=duid,
                 client_ip=str(conn.get("client_ip") or "") if conn is not None else "",
             )
+
+    def record_device_mqtt_login(self, *, conn_id: str, did: str) -> None:
+        """Mark a vacuum connected as soon as it logs in with its own MQTT credentials."""
+        normalized_did = (did or "").strip()
+        if not normalized_did:
+            return
+        now = utcnow_iso()
+        with self._lock:
+            vac = self._ensure_vacuum_locked(normalized_did)
+            vac["id_kind"] = vac.get("id_kind") or "did"
+            vac["did"] = normalized_did
+            self._mark_vacuum_mqtt_connected_locked(
+                vac,
+                vac_key=normalized_did,
+                conn_id=conn_id,
+                conn=self._mqtt_connections.get(conn_id),
+                now=now,
+            )
+
+    def _mark_vacuum_mqtt_connected_locked(
+        self,
+        vac: dict[str, Any],
+        *,
+        vac_key: str,
+        conn_id: str,
+        conn: dict[str, Any] | None,
+        now: str,
+    ) -> None:
+        vac["connected"] = True
+        vac["last_mqtt_at"] = now
+        vac["last_message_at"] = now
+        vac["last_message_source"] = "mqtt"
+        vac["last_mqtt_conn_id"] = conn_id
+        if conn is not None:
+            client_ip = str(conn.get("client_ip") or "")
+            if client_ip:
+                vac["ips"].add(client_ip)
+                vac["last_ip"] = client_ip
+        self._conn_to_vacuums.setdefault(conn_id, set()).add(vac_key)
 
     def record_cloud_request(self, result: dict[str, Any]) -> None:
         with self._lock:

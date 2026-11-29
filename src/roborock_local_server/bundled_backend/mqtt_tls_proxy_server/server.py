@@ -179,6 +179,11 @@ class MqttTlsProxy:
         did = str((device or {}).get("did") or "").strip()
         if did:
             self._set_conn_device_topic(conn_id, f"rr/d/i/{did}/{normalized_username}")
+            if self.runtime_state is not None:
+                try:
+                    self.runtime_state.record_device_mqtt_login(conn_id=conn_id, did=did)
+                except Exception:
+                    self.logger.exception("[conn %s] recording the robot MQTT login failed", conn_id)
             # Logging in with its own credentials means the robot is back, even before it publishes.
             duid = str((device or {}).get("duid") or "").strip()
             if duid and self.snapshot_store is not None:
