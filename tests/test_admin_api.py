@@ -1,8 +1,10 @@
 import json
+import os
 from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 from roborock.data import HomeData
 
@@ -1723,3 +1725,44 @@ def test_last_known_route_names_each_room_of_the_robots_room_table(tmp_path: Pat
         {"segment": 19, "iot_id": "4", "tag": 14, "name": "Kitchen"},
         {"segment": 18, "iot_id": "999", "tag": 1, "name": None},
     ]
+
+
+@pytest.mark.skipif(
+    os.name != "posix" or os.geteuid() == 0,
+    reason="needs POSIX file permissions, which root ignores",
+)
+def test_admin_toggles_work_with_a_read_only_config(tmp_path: Path) -> None:
+    """The shipped compose.yaml mounts config.toml read-only.
+
+    Both the file and its directory are made read-only, so that neither an
+    in-place write nor a replacement of the config file can succeed. The data
+    directory stays writable, as in the container.
+    """
+    config_file = write_release_config(tmp_path)
+    config = load_config(config_file)
+    paths = resolve_paths(config_file, config)
+    paths.state_dir.mkdir(parents=True, exist_ok=True)
+    original = config_file.read_bytes()
+    config_file.chmod(0o444)
+    tmp_path.chmod(0o555)
+    try:
+        client = TestClient(ReleaseSupervisor(config=config, paths=paths).app)
+        assert client.post("/admin/api/login", json={"password": "correct horse battery staple"}).status_code == 200
+
+        for toggle in ("new_connections_enabled", "protocol_auth_enabled"):
+            response = client.post("/admin/api/auth", json={toggle: False})
+            assert response.status_code == 200, response.text
+            assert response.json()[toggle] is False
+
+        assert config_file.read_bytes() == original
+        assert sorted(json.loads((paths.state_dir / "admin_settings.json").read_text(encoding="utf-8"))) == [
+            "new_connections_enabled",
+            "protocol_auth_enabled",
+        ]
+
+        restarted = ReleaseSupervisor(config=load_config(config_file), paths=paths)
+        assert restarted.new_connections_enabled() is False
+        assert restarted.protocol_auth_enabled() is False
+    finally:
+        tmp_path.chmod(0o755)
+        config_file.chmod(0o644)
