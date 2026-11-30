@@ -1,5 +1,6 @@
 import json
 import logging
+import os
 import socket
 import ssl
 import threading
@@ -25,6 +26,7 @@ class _FakeSourceSocket:
         self._chunks = list(chunks)
         self.sent: list[bytes] = []
         self.closed = False
+        self.shutdown_calls: list[int] = []
         self.recv_calls = 0
 
     def recv(self, _size: int) -> bytes:
@@ -36,6 +38,9 @@ class _FakeSourceSocket:
     def sendall(self, chunk: bytes) -> None:
         self.sent.append(chunk)
 
+    def shutdown(self, how: int) -> None:
+        self.shutdown_calls.append(how)
+
     def close(self) -> None:
         self.closed = True
 
@@ -45,10 +50,14 @@ class _FakeDestinationSocket:
         self.sent: list[bytes] = []
         self.send_event = threading.Event()
         self.closed = False
+        self.shutdown_calls: list[int] = []
 
     def sendall(self, chunk: bytes) -> None:
         self.sent.append(chunk)
         self.send_event.set()
+
+    def shutdown(self, how: int) -> None:
+        self.shutdown_calls.append(how)
 
     def close(self) -> None:
         self.closed = True
@@ -219,8 +228,11 @@ def test_relay_forwards_chunk_before_slow_packet_tracing_finishes(tmp_path, monk
     assert trace_started.wait(0.1)
     assert elapsed < 0.15
     assert trace_finished.wait(1.0)
-    assert src.closed is True
-    assert dst.closed is True
+    # The relay only shuts the sockets down; _handle_client closes them after both relay threads exit.
+    assert src.closed is False
+    assert dst.closed is False
+    assert src.shutdown_calls == [socket.SHUT_RDWR]
+    assert dst.shutdown_calls == [socket.SHUT_RDWR]
 
     proxy.stop()
 
@@ -1162,8 +1174,11 @@ def test_trace_packet_closes_provisional_onboarding_session_when_first_publish_t
     assert persisted is not None
     assert persisted["device_mqtt_usr"] == ""
     assert persisted["device_mqtt_pass"] == ""
-    assert client_sock.closed is True
-    assert backend_sock.closed is True
+    # Shut down to end the relay; _handle_client closes the sockets once the relay threads exit.
+    assert client_sock.closed is False
+    assert backend_sock.closed is False
+    assert client_sock.shutdown_calls == [socket.SHUT_RDWR]
+    assert backend_sock.shutdown_calls == [socket.SHUT_RDWR]
     assert proxy._get_pending_onboarding_auth("1") is None
 
 
@@ -1321,6 +1336,9 @@ def test_handle_client_traces_packets_already_buffered_before_relay(tmp_path, mo
         ("1", "c2b", connect_packet),
         ("1", "c2b", b"\xc0\x00"),
     ]
+    # The relay threads only shut the sockets down; _handle_client closes both once they exit.
+    assert tls_conn.closed is True
+    assert backend.closed is True
 
 
 def test_handle_client_closes_tls_conn_when_client_closes_before_connect(tmp_path) -> None:
@@ -1814,3 +1832,243 @@ def test_mower_pushes_do_not_fill_the_vacuum_status_fields(tmp_path) -> None:
     entry = store.get("DUID1")
     assert entry["last_seen_at"]
     assert entry["status"] == {}
+
+
+def test_close_conn_endpoints_shuts_down_sockets(tmp_path) -> None:
+    cloud_snapshot_path = tmp_path / "cloud_snapshot.json"
+    _seed_cloud_snapshot(cloud_snapshot_path)
+    proxy = MqttTlsProxy(
+        cert_file=tmp_path / "fullchain.pem",
+        key_file=tmp_path / "privkey.pem",
+        listen_host="127.0.0.1",
+        listen_port=8883,
+        backend_host="127.0.0.1",
+        backend_port=1883,
+        localkey="test-local-key",
+        logger=logging.getLogger("test.mqtt_tls_proxy"),
+        decoded_jsonl=tmp_path / "decoded.jsonl",
+        cloud_snapshot_path=cloud_snapshot_path,
+    )
+    s1 = _FakeSourceSocket()
+    s2 = _FakeDestinationSocket()
+    proxy._register_conn_endpoints("test-conn", s1, s2)
+    proxy._close_conn_endpoints("test-conn")
+
+    # Only shut down: the relay threads may still be using the sockets, _handle_client closes them.
+    assert s1.closed is False
+    assert s2.closed is False
+    assert s1.shutdown_calls == [socket.SHUT_RDWR]
+    assert s2.shutdown_calls == [socket.SHUT_RDWR]
+
+
+def _teardown_test_proxy(tmp_path) -> MqttTlsProxy:
+    proxy = MqttTlsProxy(
+        cert_file=tmp_path / "fullchain.pem",
+        key_file=tmp_path / "privkey.pem",
+        listen_host="127.0.0.1",
+        listen_port=8883,
+        backend_host="127.0.0.1",
+        backend_port=1883,
+        localkey="test-local-key",
+        logger=logging.getLogger("test.mqtt_tls_proxy"),
+        decoded_jsonl=tmp_path / "decoded.jsonl",
+    )
+    proxy._running = True
+    return proxy
+
+
+def _start_relay_threads(
+    proxy: MqttTlsProxy, client_conn: socket.socket, backend_conn: socket.socket, errors: list[BaseException]
+) -> list[threading.Thread]:
+    def run(src: socket.socket, dst: socket.socket, direction: str) -> None:
+        try:
+            proxy._relay(src, dst, "1", direction, bytearray())
+        except BaseException as exc:  # recorded so the test fails instead of only printing a traceback
+            errors.append(exc)
+
+    threads = [
+        threading.Thread(target=run, args=(client_conn, backend_conn, "c2b"), daemon=True),
+        threading.Thread(target=run, args=(backend_conn, client_conn, "b2c"), daemon=True),
+    ]
+    for thread in threads:
+        thread.start()
+    return threads
+
+
+def _wrap_tls_socketpair(tmp_path, proxy: MqttTlsProxy) -> tuple[ssl.SSLSocket, ssl.SSLSocket]:
+    _write_self_signed_cert(tmp_path / "fullchain.pem", tmp_path / "privkey.pem")
+    raw_robot, raw_server = socket.socketpair()
+    client_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    client_ctx.check_hostname = False
+    client_ctx.verify_mode = ssl.CERT_NONE
+    robot = client_ctx.wrap_socket(raw_robot, server_hostname="mqtt.example.com", do_handshake_on_connect=False)
+    server = proxy._build_tls_context().wrap_socket(raw_server, server_side=True, do_handshake_on_connect=False)
+    handshake = threading.Thread(target=server.do_handshake, daemon=True)
+    handshake.start()
+    robot.settimeout(5)
+    robot.do_handshake()
+    handshake.join(5)
+    return robot, server
+
+
+def _assert_peer_closed(sock: socket.socket) -> None:
+    """Assert the peer saw the proxy end the connection.
+
+    A plain socket reads EOF. A TLS socket was shut down without a close_notify, so
+    depending on timing its read returns EOF or raises SSLEOFError, or the TLS layer's
+    own write (for example a session-ticket ack) fails with EPIPE / ECONNRESET.
+    """
+    try:
+        assert sock.recv(1) == b""
+    except (ssl.SSLEOFError, BrokenPipeError, ConnectionResetError):
+        assert isinstance(sock, ssl.SSLSocket)
+
+
+@pytest.mark.parametrize("tls", [False, True], ids=["plain", "tls"])
+def test_close_conn_endpoints_wakes_relay_threads_blocked_in_recv(tmp_path, tls: bool) -> None:
+    proxy = _teardown_test_proxy(tmp_path)
+    if tls:
+        robot, client_conn = _wrap_tls_socketpair(tmp_path, proxy)
+    else:
+        robot, client_conn = socket.socketpair()
+    backend_conn, broker = socket.socketpair()
+    # A second reference to each proxy-side socket keeps the connection open after close(),
+    # so the peers only see EOF if the teardown shuts the sockets down.
+    held = [socket.socket(fileno=os.dup(client_conn.fileno())), backend_conn.dup()]
+    robot.settimeout(5)
+    broker.settimeout(5)
+    errors: list[BaseException] = []
+    proxy._register_conn_endpoints("1", client_conn, backend_conn)
+    threads = _start_relay_threads(proxy, client_conn, backend_conn, errors)
+    try:
+        robot.sendall(b"\xc0\x00")  # PINGREQ
+        assert broker.recv(2) == b"\xc0\x00"
+        broker.sendall(b"\xd0\x00")  # PINGRESP
+        assert robot.recv(2) == b"\xd0\x00"
+
+        # Both relay threads are now blocked in recv(); a dropped session is torn down from outside.
+        proxy._close_conn_endpoints("1")
+
+        for thread in threads:
+            thread.join(2.0)
+            assert not thread.is_alive()
+        assert errors == []
+        assert broker.recv(1) == b""
+        _assert_peer_closed(robot)
+    finally:
+        proxy.stop()
+        for sock in (robot, broker, *held):
+            sock.close()
+
+
+def test_handle_client_shuts_down_tls_conn_when_relay_never_starts(tmp_path) -> None:
+    proxy = _teardown_test_proxy(tmp_path)
+    robot, tls_conn = socket.socketpair()
+    held = tls_conn.dup()
+    robot.settimeout(5)
+    try:
+        robot.sendall(_build_connect_packet(client_id="bad-client", username="unknown-user", password="unknown-pass"))
+
+        proxy._handle_client(tls_conn, ("127.0.0.1", 4321))
+
+        assert robot.recv(4) == b"\x20\x02\x00\x05"
+        assert robot.recv(1) == b""
+        assert tls_conn.fileno() == -1
+    finally:
+        proxy.stop()
+        robot.close()
+        held.close()
+
+
+def test_relay_exits_cleanly_when_an_ssl_endpoint_is_closed_mid_read(tmp_path) -> None:
+    proxy = _teardown_test_proxy(tmp_path)
+
+    class _ClosedSslSource(_FakeSourceSocket):
+        def recv(self, _size: int) -> bytes:
+            raise ValueError("Read on closed or unwrapped SSL socket.")
+
+    src = _ClosedSslSource()
+    dst = _FakeDestinationSocket()
+
+    proxy._relay(src, dst, "1", "c2b", bytearray())
+
+    # The relay only shuts the sockets down; _handle_client closes them after both relay threads exit.
+    assert src.closed is False
+    assert dst.closed is False
+    assert src.shutdown_calls == [socket.SHUT_RDWR]
+    assert dst.shutdown_calls == [socket.SHUT_RDWR]
+
+
+class _GatedSslWrites:
+    """Stand-in for SSLSocket._sslobj that parks the next write until released.
+
+    It holds the b2c relay thread exactly where a preempted thread would be: past
+    SSLSocket.sendall's checks, holding the SSL object, not yet in SSL_write.
+    """
+
+    def __init__(self, sslobj: object) -> None:
+        self._sslobj = sslobj
+        self.entered = threading.Event()
+        self.release = threading.Event()
+
+    def write(self, data: bytes) -> int:
+        self.entered.set()
+        assert self.release.wait(5)
+        return self._sslobj.write(data)
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(self._sslobj, name)
+
+
+def test_relay_teardown_keeps_the_tls_fd_until_the_other_relay_thread_is_done(tmp_path) -> None:
+    """A write still in flight on the TLS socket must not land in a file reusing its fd.
+
+    The old teardown closed both sockets in whichever relay thread ended first. The other
+    thread could still be about to write to the TLS socket; once its fd number was reused
+    (by the trace worker opening decompiled_mqtt.jsonl per line), that write appended a
+    raw TLS record to the decode log, which later broke strict UTF-8 readers.
+    """
+    proxy = _teardown_test_proxy(tmp_path)
+    robot, client_conn = _wrap_tls_socketpair(tmp_path, proxy)
+    backend_conn, broker = socket.socketpair()
+    tls_fd = client_conn.fileno()
+    gate = _GatedSslWrites(client_conn._sslobj)
+    client_conn._sslobj = gate
+    errors: list[BaseException] = []
+    threads = _start_relay_threads(proxy, client_conn, backend_conn, errors)
+    log_path = tmp_path / "decompiled_mqtt.jsonl"
+    opened: list = []
+    try:
+        broker.sendall(b"\xd0\x00")  # PINGRESP: the b2c thread parks before encrypting it
+        assert gate.entered.wait(5)
+        # The broker drops the session (as it does after a DISCONNECT), so the c2b relay
+        # thread fails forwarding the client's next packet and tears the connection down.
+        broker.close()
+        robot.sendall(b"\xe0\x00")  # DISCONNECT
+        threads[0].join(5)
+        assert not threads[0].is_alive()
+
+        # Open the log the way the trace worker does, taking the lowest free fds, until one
+        # reuses the TLS socket's number or it is clear that number is still in use.
+        for _ in range(16):
+            handle = open(log_path, "a", encoding="utf-8")
+            opened.append(handle)
+            if handle.fileno() == tls_fd:
+                break
+        gate.release.set()
+        threads[1].join(5)
+        assert not threads[1].is_alive()
+        for handle in opened:
+            handle.write('{"ok":true}\n')
+            handle.close()
+
+        data = log_path.read_bytes()
+        assert data == b'{"ok":true}\n' * len(opened)
+        assert errors == []
+    finally:
+        gate.release.set()
+        for handle in opened:
+            handle.close()
+        proxy.stop()
+        for sock in (robot, client_conn, backend_conn, broker):
+            sock.close()

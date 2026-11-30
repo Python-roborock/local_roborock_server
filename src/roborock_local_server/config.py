@@ -106,6 +106,13 @@ class TurnConfig:
 
 
 @dataclass(frozen=True)
+class MatterConfig:
+    """Matter setup for robots: the key a robot downloads comes from Roborock's cloud."""
+
+    key_proxy: bool = False
+
+
+@dataclass(frozen=True)
 class OtaConfig:
     """Firmware installs from the official app's Update button; off until the owner opts in."""
 
@@ -125,6 +132,7 @@ class AppConfig:
     admin: AdminConfig
     turn: TurnConfig = TurnConfig()
     logging: LoggingConfig = LoggingConfig()
+    matter: MatterConfig = MatterConfig()
     ota: OtaConfig = OtaConfig()
 
 
@@ -262,6 +270,16 @@ def _as_bool(value: object, default: bool) -> bool:
     return bool(value)
 
 
+def _matter_key_proxy_enabled(from_file: bool) -> bool:
+    """The env var wins when set, so the proxy can also be switched on for a config.toml that already exists."""
+    override = os.environ.get("ROBOROCK_SERVER_MATTER_KEY_PROXY", "").strip().lower()
+    if override in {"1", "true", "yes", "on"}:
+        return True
+    if override in {"0", "false", "no", "off"}:
+        return False
+    return from_file
+
+
 def _ota_install_enabled(from_file: bool) -> bool:
     """The env var wins when set, so installs can also be switched on for a config.toml that already exists."""
     override = os.environ.get("ROBOROCK_SERVER_OTA_ENABLE_INSTALL", "").strip().lower()
@@ -283,6 +301,7 @@ def load_config(path: str | Path) -> AppConfig:
     tls = _get_section(parsed, "tls")
     admin = _get_section(parsed, "admin")
     turn = _get_section(parsed, "turn")
+    matter = _get_section(parsed, "matter")
     ota = _get_section(parsed, "ota")
     turn_mode = str(turn.get("mode", "external" if _as_bool(turn.get("enabled"), False) else "disabled")).strip().lower()
     broker_mode = str(broker.get("mode", "embedded")).strip().lower()
@@ -371,6 +390,7 @@ def load_config(path: str | Path) -> AppConfig:
             cert_file=str(tls.get("cert_file", "")).strip(),
             key_file=str(tls.get("key_file", "")).strip(),
         ),
+        matter=MatterConfig(key_proxy=_matter_key_proxy_enabled(_as_bool(matter.get("key_proxy"), False))),
         ota=OtaConfig(
             enable_install=_ota_install_enabled(_as_bool(ota.get("enable_install"), False)),
             allow_downgrade=_as_bool(ota.get("allow_downgrade"), False),

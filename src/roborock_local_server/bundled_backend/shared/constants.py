@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Any
 
 DEFAULT_HOME_NAME = "Local Home"
+# default_timezone falls back to it for a region without its own timezone.
 DEFAULT_TIMEZONE = "America/New_York"
 
 DEFAULT_PRODUCT_SCHEMA: list[dict[str, Any]] = [
@@ -132,6 +133,22 @@ MODEL_PRODUCT_ID_OVERRIDES = {
     "roborock.vacuum.a15": 23,
     "roborock.vacuum.sc05": 10001,
 }
+
+# The login and user answers name a country and its dialing code. "EU" is no
+# country, so the EU cloud answers "DE", which fits the dialing code 49.
+REGION_COUNTRY = {
+    "US": ("US", "1"),
+    "CN": ("CN", "86"),
+    "EU": ("DE", "49"),
+    "RU": ("RU", "7"),
+}
+
+
+def region_country(region: str) -> tuple[str, str]:
+    """Return the country and its dialing code for a cloud region."""
+    region_upper = str(region or "").upper()
+    return REGION_COUNTRY.get(region_upper, (region_upper, "1"))
+
 
 MQTT_TYPES = {
     1: "CONNECT",

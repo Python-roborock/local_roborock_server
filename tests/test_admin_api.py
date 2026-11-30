@@ -1030,7 +1030,27 @@ def test_ui_api_health_and_vacuums_require_admin_auth(tmp_path: Path) -> None:
         + "\n",
         encoding="utf-8",
     )
+    paths.runtime_credentials_path.parent.mkdir(parents=True, exist_ok=True)
+    paths.runtime_credentials_path.write_text(
+        json.dumps(
+            {
+                "schema_version": 2,
+                "devices": [
+                    {
+                        "did": "1103811971559",
+                        "duid": "inventory-s7-duid",
+                        "name": "S7",
+                        "model": "roborock.vacuum.a15",
+                        "device_mqtt_usr": "dd211305e2d4873b",
+                    }
+                ],
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
     supervisor = ReleaseSupervisor(config=config, paths=paths)
+    supervisor.refresh_inventory_state()
     supervisor.runtime_state.record_mqtt_connection(
         conn_id="ui-conn-1",
         client_ip="192.168.1.50",
@@ -1039,7 +1059,7 @@ def test_ui_api_health_and_vacuums_require_admin_auth(tmp_path: Path) -> None:
     supervisor.runtime_state.record_mqtt_message(
         conn_id="ui-conn-1",
         direction="c2b",
-        topic="rr/m/i/test-user/test-client/inventory-s7-duid",
+        topic="rr/d/i/1103811971559/dd211305e2d4873b",
         payload_preview="{}",
     )
 
@@ -1055,7 +1075,8 @@ def test_ui_api_health_and_vacuums_require_admin_auth(tmp_path: Path) -> None:
     assert health.status_code == 200
     health_payload = health.json()
     assert health_payload["active_mqtt_connections"] == 1
-    assert [vac["duid"] for vac in health_payload["connected_vacuums"]] == ["inventory-s7-duid"]
+    # Raw runtime health keys the robot by the DID from its own rr/d topic.
+    assert [vac["did"] for vac in health_payload["connected_vacuums"]] == ["1103811971559"]
 
     vacuums = client.get("/ui/api/vacuums")
     assert vacuums.status_code == 200
@@ -1281,7 +1302,7 @@ def test_scene_update_routes_persist_name_and_zone_ranges(tmp_path: Path) -> Non
         ),
     )
     assert rename_response.status_code == 200
-    assert rename_response.json()["data"]["name"] == "After dinner"
+    assert rename_response.json()["data"] is None
 
     update_payload = _after_dinner_param_payload(device_id, include_ranges=False)
     update_body = json.dumps(update_payload, separators=(",", ":"))
@@ -1298,6 +1319,7 @@ def test_scene_update_routes_persist_name_and_zone_ranges(tmp_path: Path) -> Non
         },
     )
     assert update_response.status_code == 200
+    assert update_response.json()["data"] is None
 
     stored_inventory = json.loads(paths.inventory_path.read_text(encoding="utf-8"))
     scene = next(scene for scene in stored_inventory["scenes"] if scene["id"] == 4491073)

@@ -35,6 +35,36 @@ _DEVICE_AUTH_REASONS = frozenset({"device_mqtt_user", "device_mqtt_recovered"})
 _CONN_CLOSED = "closed"
 
 
+def _shutdown_endpoint(endpoint: socket.socket) -> None:
+    """Shut a relay endpoint down so a thread blocked in recv() or send() on it wakes up.
+
+    close() alone does not interrupt a recv() blocked in another thread on Linux, so the
+    socket is shut down. For an SSLSocket the plain socket shutdown is used:
+    SSLSocket.shutdown() clears the SSL object before shutting down, which would let the
+    other relay thread fall through to a plaintext recv/send on the same socket.
+
+    This does not close the socket. Its file descriptor must stay allocated until every
+    thread that may still be using the socket has finished: once it is closed the kernel
+    hands the same number to the next file or socket opened (typically the decode log the
+    trace worker opens per line), and an SSL write already in flight in the other relay
+    thread then lands in that file as a raw TLS record.
+    """
+    try:
+        if isinstance(endpoint, ssl.SSLSocket):
+            socket.socket.shutdown(endpoint, socket.SHUT_RDWR)
+        else:
+            endpoint.shutdown(socket.SHUT_RDWR)
+    except OSError:
+        pass
+
+
+def _close_endpoint(endpoint: socket.socket) -> None:
+    try:
+        endpoint.close()
+    except OSError:
+        pass
+
+
 class MqttTlsProxy:
     _MAX_FIRST_PACKET_BYTES = 1024 * 1024
     _TLS_HANDSHAKE_TIMEOUT_SECONDS = 10.0
@@ -85,6 +115,7 @@ class MqttTlsProxy:
         self._on_onboarding_credentials_learned = on_onboarding_credentials_learned
         self._on_device_firmware_reported = on_device_firmware_reported
         self._server_socket: socket.socket | None = None
+        self._tls_ctx: ssl.SSLContext | None = None
         self._running = False
         self._counter = 0
         self._lock = threading.Lock()
@@ -123,11 +154,10 @@ class MqttTlsProxy:
         endpoints = self._pop_conn_endpoints(conn_id)
         if endpoints is None:
             return
+        # Only shut down: the relay threads may still be inside recv/send on these sockets.
+        # _handle_client closes them once both relay threads have exited.
         for endpoint in endpoints:
-            try:
-                endpoint.close()
-            except OSError:
-                pass
+            _shutdown_endpoint(endpoint)
 
     def _set_pending_onboarding_auth(self, conn_id: str, candidate: dict[str, str]) -> None:
         with self._lock:
@@ -160,6 +190,11 @@ class MqttTlsProxy:
         did = str((device or {}).get("did") or "").strip()
         if did:
             self._set_conn_device_topic(conn_id, f"rr/d/i/{did}/{normalized_username}")
+            if self.runtime_state is not None:
+                try:
+                    self.runtime_state.record_device_mqtt_login(conn_id=conn_id, did=did)
+                except Exception:
+                    self.logger.exception("[conn %s] recording the robot MQTT login failed", conn_id)
             # Logging in with its own credentials means the robot is back, even before it publishes.
             duid = str((device or {}).get("duid") or "").strip()
             if duid and self.snapshot_store is not None:
@@ -911,19 +946,20 @@ class MqttTlsProxy:
                 for packet in self._extract_packets(frame_buf):
                     self._queue_trace_packet(conn_id, direction, packet)
                 dst.sendall(chunk)
-        except (OSError, ConnectionResetError, BrokenPipeError):
+        except (OSError, ValueError):
+            # ValueError: the other relay thread closed an SSL endpoint between
+            # SSLSocket.recv/sendall checking it and reading or writing.
             pass
         finally:
+            # Wake the other relay thread, but leave closing to _handle_client: closing here
+            # frees the fd while the other thread may still be about to write to it.
             for endpoint in (src, dst):
-                try:
-                    endpoint.close()
-                except OSError:
-                    pass
+                _shutdown_endpoint(endpoint)
 
     def _handle_client(self, tls_conn: socket.socket | ssl.SSLSocket, addr: tuple[str, int]) -> None:
         conn_id = self._next_conn()
         backend: socket.socket | None = None
-        relay_started = False
+        relay_threads: list[threading.Thread] = []
         self.logger.info(
             "[conn %s] backend connect %s:%d from %s:%d",
             conn_id,
@@ -985,23 +1021,23 @@ class MqttTlsProxy:
                 daemon=True,
             )
             b2c = threading.Thread(target=self._relay, args=(backend, tls_conn, conn_id, "b2c", bytearray()), daemon=True)
-            relay_started = True
-            c2b.start()
-            b2c.start()
-            c2b.join()
-            b2c.join()
+            for thread in (c2b, b2c):
+                thread.start()
+                relay_threads.append(thread)
+            for thread in relay_threads:
+                thread.join()
         except Exception as exc:
             self.logger.error("[conn %s] connection error: %s", conn_id, exc)
         finally:
             self._pop_conn_endpoints(conn_id)
-            if not relay_started:
-                for endpoint in (tls_conn, backend):
-                    if endpoint is None:
-                        continue
-                    try:
-                        endpoint.close()
-                    except OSError:
-                        pass
+            endpoints = [endpoint for endpoint in (tls_conn, backend) if endpoint is not None]
+            for endpoint in endpoints:
+                _shutdown_endpoint(endpoint)
+            # Close only after both relay threads are gone, so no thread still holds the fds.
+            for thread in relay_threads:
+                thread.join()
+            for endpoint in endpoints:
+                _close_endpoint(endpoint)
             if self.runtime_state is not None:
                 self.runtime_state.record_mqtt_disconnect(conn_id=conn_id)
             # The trace worker may not have reached this connection's last packets yet, and
@@ -1010,13 +1046,42 @@ class MqttTlsProxy:
             self.logger.info("[conn %s] closed", conn_id)
 
     def start(self) -> threading.Thread:
+        """Bind the listener, then serve it on a background thread.
+
+        TLS context and bind errors are raised here, in the caller's thread, rather than
+        lost inside the accept thread.
+        """
+        self._tls_ctx = self._build_tls_context() if self.tls_enabled else None
+        server_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            server_socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            server_socket.bind((self.listen_host, self.listen_port))
+            server_socket.listen(10)
+        except OSError:
+            server_socket.close()
+            raise
+        self._server_socket = server_socket
+        self._running = True
         self._ensure_trace_worker()
         thread = threading.Thread(target=self._run, daemon=True, name="mqtt-tls-proxy")
         thread.start()
         return thread
 
-    def _build_tls_context(self) -> ssl.SSLContext:
-        if self.cert_file is None or self.key_file is None:
+    def reload_certificate(self, cert_file: Path, key_file: Path) -> None:
+        """Serve a new certificate to new connections; established connections are kept.
+
+        The new context is built completely before it replaces the old one, so a failure
+        leaves the current certificate in place.
+        """
+        if not self.tls_enabled:
+            return
+        self._tls_ctx = self._build_tls_context(cert_file=cert_file, key_file=key_file)
+        self.logger.info("MQTT TLS certificate reloaded")
+
+    def _build_tls_context(self, *, cert_file: Path | None = None, key_file: Path | None = None) -> ssl.SSLContext:
+        cert_file = cert_file or self.cert_file
+        key_file = key_file or self.key_file
+        if cert_file is None or key_file is None:
             raise RuntimeError("TLS-enabled MQTT proxy requires cert_file and key_file")
         tls_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         tls_ctx.set_ciphers("DEFAULT:@SECLEVEL=0")
@@ -1030,7 +1095,7 @@ class MqttTlsProxy:
             opt_value = getattr(ssl, opt_name, None)
             if opt_value is not None:
                 tls_ctx.options &= ~opt_value
-        tls_ctx.load_cert_chain(str(self.cert_file), str(self.key_file))
+        tls_ctx.load_cert_chain(str(cert_file), str(key_file))
         tls_ctx.check_hostname = False
         tls_ctx.verify_mode = ssl.CERT_NONE
         return tls_ctx
@@ -1072,13 +1137,9 @@ class MqttTlsProxy:
         self._handle_client(client_conn, addr)
 
     def _run(self) -> None:
-        tls_ctx = self._build_tls_context() if self.tls_enabled else None
-
-        self._server_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        self._server_socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        self._server_socket.bind((self.listen_host, self.listen_port))
-        self._server_socket.listen(10)
-        self._running = True
+        server_socket = self._server_socket
+        if server_socket is None:
+            raise RuntimeError("MQTT proxy listener was not bound; call start()")
         self.logger.info(
             "%s MQTT proxy listening on %s:%d -> %s:%d",
             "TLS" if self.tls_enabled else "Plain",
@@ -1090,10 +1151,11 @@ class MqttTlsProxy:
 
         while self._running:
             try:
-                raw_conn, addr = self._server_socket.accept()
+                raw_conn, addr = server_socket.accept()
                 threading.Thread(
                     target=self._accept_and_handle_client,
-                    args=(raw_conn, addr, tls_ctx),
+                    # Read per connection so a reloaded certificate applies to new handshakes.
+                    args=(raw_conn, addr, self._tls_ctx),
                     daemon=True,
                 ).start()
             except OSError as exc:
@@ -1106,6 +1168,11 @@ class MqttTlsProxy:
     def stop(self) -> None:
         self._running = False
         if self._server_socket:
+            # close() alone does not wake a thread blocked in accept() on Linux.
+            try:
+                self._server_socket.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
             try:
                 self._server_socket.close()
             except OSError:

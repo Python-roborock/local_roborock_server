@@ -56,7 +56,9 @@ nav:
     - Updating: updating.md
   - Integrations:
     - Mobile App Options: roborock_app.md
+    - iOS App Onboarding Wizard: ios_mitm_onboarding.md
     - Camera (Live Video): camera.md
+    - Matter: matter.md
     - Firmware Updates: firmware_updates.md
   - Reference:
     - Log Retention: logging.md
