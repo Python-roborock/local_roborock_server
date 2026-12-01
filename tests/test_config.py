@@ -6,6 +6,32 @@ from conftest import write_release_config
 from roborock_local_server.config import load_config, resolve_paths
 
 
+def test_metrics_defaults_and_validation(tmp_path: Path) -> None:
+    path = write_release_config(tmp_path)
+    defaults = load_config(path).metrics
+    assert defaults.enabled is False
+    assert defaults.bearer_token == ""
+    assert defaults.bearer_token_file == ""
+
+    config = load_config(path)
+    paths = resolve_paths(path, config)
+    assert paths.metrics_bearer_token_file == (tmp_path / "data" / "state" / "metrics_token").resolve()
+
+    path.write_text(path.read_text() + '\n[metrics]\nenabled = true\n')
+    with pytest.raises(ValueError, match="metrics.enabled requires"):
+        load_config(path)
+
+    path.write_text(
+        path.read_text().replace(
+            '\n[metrics]\nenabled = true\n',
+            '\n[metrics]\nenabled = true\nbearer_token_file = "secrets/metrics_token"\n',
+        )
+    )
+    config = load_config(path)
+    paths = resolve_paths(path, config)
+    assert paths.metrics_bearer_token_file == (tmp_path / "secrets" / "metrics_token").resolve()
+
+
 def test_logging_defaults_and_overrides(tmp_path):
     path = write_release_config(tmp_path)
     defaults = load_config(path).logging

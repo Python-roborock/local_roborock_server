@@ -113,6 +113,15 @@ class MatterConfig:
 
 
 @dataclass(frozen=True)
+class MetricsConfig:
+    """Optional Prometheus text exposition on GET /metrics."""
+
+    enabled: bool = False
+    bearer_token: str = ""
+    bearer_token_file: str = ""
+
+
+@dataclass(frozen=True)
 class AppConfig:
     network: NetworkConfig
     broker: BrokerConfig
@@ -122,6 +131,7 @@ class AppConfig:
     turn: TurnConfig = TurnConfig()
     logging: LoggingConfig = LoggingConfig()
     matter: MatterConfig = MatterConfig()
+    metrics: MetricsConfig = MetricsConfig()
 
 
 @dataclass(frozen=True)
@@ -142,6 +152,7 @@ class AppPaths:
     cloudflare_token_file: Path
     acme_eab_kid_file: Path
     acme_eab_hmac_key_file: Path
+    metrics_bearer_token_file: Path
     cert_file: Path
     key_file: Path
 
@@ -280,6 +291,7 @@ def load_config(path: str | Path) -> AppConfig:
     admin = _get_section(parsed, "admin")
     turn = _get_section(parsed, "turn")
     matter = _get_section(parsed, "matter")
+    metrics = _get_section(parsed, "metrics")
     turn_mode = str(turn.get("mode", "external" if _as_bool(turn.get("enabled"), False) else "disabled")).strip().lower()
     broker_mode = str(broker.get("mode", "embedded")).strip().lower()
     if broker_mode not in {"embedded", "external"}:
@@ -389,7 +401,19 @@ def load_config(path: str | Path) -> AppConfig:
             realm=str(turn.get("realm", "") or turn.get("host", "")).strip(),
             ttl=_as_int(turn.get("ttl"), "turn.ttl", 86400),
         ),
+        metrics=MetricsConfig(
+            enabled=_as_bool(metrics.get("enabled"), False),
+            bearer_token=str(metrics.get("bearer_token", "")).strip(),
+            bearer_token_file=str(metrics.get("bearer_token_file", "")).strip(),
+        ),
     )
+
+    if config.metrics.enabled and not (
+        config.metrics.bearer_token or config.metrics.bearer_token_file
+    ):
+        raise ValueError(
+            "metrics.enabled requires metrics.bearer_token or metrics.bearer_token_file"
+        )
 
     if len(config.admin.session_secret) < 24:
         raise ValueError("admin.session_secret must be at least 24 characters")
@@ -474,6 +498,9 @@ def resolve_paths(config_file: str | Path, config: AppConfig) -> AppPaths:
     acme_eab_hmac_key_file = Path(config.tls.acme_eab_hmac_key_file or state_dir / "acme_eab_hmac_key")
     if not acme_eab_hmac_key_file.is_absolute():
         acme_eab_hmac_key_file = (config_root / acme_eab_hmac_key_file).resolve()
+    metrics_bearer_token_file = Path(config.metrics.bearer_token_file or state_dir / "metrics_token")
+    if not metrics_bearer_token_file.is_absolute():
+        metrics_bearer_token_file = (config_root / metrics_bearer_token_file).resolve()
 
     return AppPaths(
         config_file=config_path,
@@ -492,6 +519,7 @@ def resolve_paths(config_file: str | Path, config: AppConfig) -> AppPaths:
         cloudflare_token_file=cloudflare_token_file,
         acme_eab_kid_file=acme_eab_kid_file,
         acme_eab_hmac_key_file=acme_eab_hmac_key_file,
+        metrics_bearer_token_file=metrics_bearer_token_file,
         cert_file=cert_file,
         key_file=key_file,
     )

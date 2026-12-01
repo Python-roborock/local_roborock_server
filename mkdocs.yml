@@ -61,6 +61,7 @@ nav:
     - Matter: matter.md
   - Reference:
     - Log Retention: logging.md
+    - Prometheus Metrics: metrics.md
     - Last-Known State: last_known_state.md
     - Known Limitations: known_limitations.md
     - Schedule Support (Experimental): schedules.md
