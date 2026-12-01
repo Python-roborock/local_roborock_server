@@ -33,6 +33,15 @@ class CertificatePaths:
 _FilesSignature = tuple[tuple[int, int, int], tuple[int, int, int]]
 
 
+def certificate_expiry_unix_seconds(cert_file: Path) -> float | None:
+    """Return not_valid_after_utc as a Unix timestamp, or None if the file cannot be parsed."""
+    try:
+        cert = x509.load_pem_x509_certificate(cert_file.read_bytes())
+    except Exception:
+        return None
+    return cert.not_valid_after_utc.timestamp()
+
+
 def validate_certificate_pair(cert_file: Path, key_file: Path) -> None:
     """Raise if the key does not belong to the certificate or either file cannot be parsed."""
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
