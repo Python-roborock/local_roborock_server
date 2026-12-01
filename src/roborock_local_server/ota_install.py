@@ -315,7 +315,7 @@ class OtaInstaller:
             reason = str(exc) if isinstance(exc, PackageRefused) else f"Could not fetch the package: {exc}"
             logger.warning("Firmware install of %s on %s did not start: %s", version, duid, reason)
             self.results[duid] = {"ran": False, "reason": reason, "version": version, "firmware_version_reported": reported}
-            self._set_live(duid, "FAILED", err_msg=reason, err_code=1)
+            self._set_live(duid, "FAILED", err_msg=reason, err_code=1, untouched=True)
             if package and isinstance(package.get("data"), Path):
                 release_package(package["data"].name)
             return
@@ -323,12 +323,19 @@ class OtaInstaller:
 
     _APP_STATES = {"downloading": "DOWNLOADING", "installing": "INSTALLING", "wait_install": "WAIT_INSTALL"}
     LIVE_SECONDS = 1800
+    # A refusal before the robot was told anything is shown this long; after that the app's status poll goes to the
+    # cloud again, which brings the Update button back instead of replaying the old error for half an hour.
+    UNTOUCHED_SECONDS = 60
 
-    def _set_live(self, duid: str, status: str, progress: str = "", err_msg: str = "", err_code: int = 0) -> None:
+    def _set_live(
+        self, duid: str, status: str, progress: str = "", err_msg: str = "", err_code: int = 0, untouched: bool = False,
+    ) -> None:
         self._load_live()
         self._live[duid] = {
             "status": status, "progress": progress, "errCode": err_code, "errMsg": err_msg, "at": time.monotonic(), "wall": time.time(),
         }
+        if untouched:
+            self._live[duid]["untouched"] = True
         self._save_live()
 
     @property
@@ -360,6 +367,8 @@ class OtaInstaller:
                 "status": entry["status"], "progress": str(entry.get("progress") or ""), "errCode": int(entry.get("errCode") or 0),
                 "errMsg": str(entry.get("errMsg") or ""), "wall": entry["wall"],
             }
+            if entry.get("untouched") is True:
+                kept["untouched"] = True
             if kept["status"] in _RUNNING_STATES:
                 kept.update(status="FAILED", errCode=1, errMsg="The server restarted during the install; check the robot's firmware version")
             self._live.setdefault(duid, {**kept, "at": time.monotonic() - max(0.0, time.time() - entry["wall"])})
@@ -401,20 +410,25 @@ class OtaInstaller:
         entry = self._live.get(duid)
         if entry is None:
             return None
-        if time.monotonic() - entry["at"] > self.LIVE_SECONDS:
+        age = time.monotonic() - entry["at"]
+        if entry.get("untouched") and age > self.UNTOUCHED_SECONDS:
+            return None
+        if age > self.LIVE_SECONDS:
             if entry["status"] not in _RUNNING_STATES:
                 return None
             # The app reads a missing status as done, so an install that went silent must not look finished.
             return {"status": "FAILED", "progress": entry["progress"], "errCode": 1, "errMsg": "The install status stopped updating; check the robot's firmware version"}
-        return {key: value for key, value in entry.items() if key not in ("at", "wall")}
+        return {key: value for key, value in entry.items() if key not in ("at", "wall", "untouched")}
 
     @staticmethod
     def _failure(result: dict[str, Any]) -> str:
         """Why the watched install does not count as finished, or an empty string when it looks complete."""
         if not result.get("ran"):
             return str(result.get("reason") or "The robot did not finish the update")
-        if not result.get("package_fully_fetched"):
-            return "The robot never downloaded the whole package from this server"
+        # Not package_fully_fetched: the a226 skips a few KB of the package with its range requests and still
+        # installs it. The version the robot reports afterwards is checked after this.
+        if not result.get("file_fetched"):
+            return "The robot never downloaded the package from this server"
         if result.get("final_state") != "idle" or not result.get("saw_offline"):
             return "The robot did not finish the update"
         return ""

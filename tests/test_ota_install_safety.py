@@ -166,23 +166,38 @@ def test_a_brief_disconnect_is_not_a_success(tmp_path, monkeypatch) -> None:
     # The reviewer's sequence: idle, idle, offline, idle, with nothing downloaded and no new version.
     supervisor, robot = _prepare(tmp_path, monkeypatch, ["idle", "idle", None, "idle"], fetch=False, report="")
     live = _run_install(supervisor)
-    assert live["status"] == "FAILED" and "downloaded the whole package" in live["errMsg"]
+    assert live["status"] == "FAILED" and "never downloaded the package" in live["errMsg"]
     assert supervisor.ota_installer.results["robot"]["file_fetched"] is False
 
 
-def test_a_partly_fetched_package_is_not_a_success(tmp_path, monkeypatch) -> None:
-    supervisor, robot = _prepare(tmp_path, monkeypatch, ["idle", "downloading", "installing", None, "idle"], fetch=False)
+def _fetch_ranges(supervisor, robot, ranges) -> None:
+    async def fetch(app_url):
+        for start, end in ranges:
+            headers = {"range": f"bytes={start}-{end}"}
+            response = supervisor.ota_dry_run.file_response("/ota_test" + app_url.split("/ota_test", 1)[1], "GET", headers, "robot")
+            async for _ in response.body_iterator:
+                pass
 
-    async def half(app_url):
-        headers = {"range": f"bytes=0-{len(PACKAGE) // 2}"}
-        response = supervisor.ota_dry_run.file_response("/ota_test" + app_url.split("/ota_test", 1)[1], "GET", headers, "robot")
-        async for _ in response.body_iterator:
-            pass
-
-    robot._fetch = half
+    robot._fetch = fetch
     robot.fetch_from = object()
+
+
+def test_a_partly_fetched_package_that_leaves_the_old_version_is_not_a_success(tmp_path, monkeypatch) -> None:
+    supervisor, robot = _prepare(
+        tmp_path, monkeypatch, ["idle", "downloading", "installing", None, "idle"], fetch=False, report="02.15.26",
+    )
+    _fetch_ranges(supervisor, robot, [(0, len(PACKAGE) // 2)])
     live = _run_install(supervisor)
-    assert live["status"] == "FAILED" and "whole package" in live["errMsg"]
+    assert live["status"] == "FAILED" and "02.15.26" in live["errMsg"]
+
+
+def test_a_package_fetched_with_a_gap_that_installs_the_target_is_a_success(tmp_path, monkeypatch) -> None:
+    # The a226 fetched 0-4095, 4096-54715079 and 54718464-291835495 of a 291835496-byte package and installed it.
+    supervisor, robot = _prepare(tmp_path, monkeypatch, ["idle", "downloading", "installing", None, "idle"], fetch=False)
+    last = len(PACKAGE) - 1
+    _fetch_ranges(supervisor, robot, [(0, 3), (4, last // 2), (last // 2 + 3, last)])
+    assert _run_install(supervisor)["status"] == "IDLE"
+    assert supervisor.ota_installer.results["robot"]["package_fully_fetched"] is False
 
 
 def test_a_robot_that_reports_the_old_version_afterwards_is_not_a_success(tmp_path, monkeypatch) -> None:
@@ -206,6 +221,11 @@ def test_a_complete_install_that_reports_the_target_is_a_success(tmp_path, monke
 @pytest.mark.parametrize("host", sorted(ota_dry_run.PACKAGE_HOSTS))
 def test_every_known_package_host_is_accepted(host) -> None:
     assert ota_dry_run.package_md5(f"https://{host}/rriotpkg/a245/x_1_fullos.{MD5}.signed.pkg") == MD5
+
+
+def test_the_eu_package_address_is_accepted() -> None:
+    url = "https://cdn.awsde0.fds.api.mi-img.com/rriotpkg/a226/rpkg_vivian_spro_4578_fullos.9a94b0f416053d4bd76d7fb9995075df.signed.pkg"
+    assert ota_dry_run.package_md5(url) == "9a94b0f416053d4bd76d7fb9995075df"
 
 
 @pytest.mark.parametrize("url", [
