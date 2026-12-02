@@ -3,6 +3,7 @@ import time
 from pathlib import Path
 
 from fastapi.testclient import TestClient
+import pytest
 
 from conftest import write_release_config
 from roborock_local_server.config import load_config, resolve_paths
@@ -72,8 +73,13 @@ def _token_headers(login_payload: dict[str, object]) -> dict[str, str]:
     }
 
 
-def _build_supervisor(tmp_path: Path, *, with_snapshot: bool = True) -> tuple[ReleaseSupervisor, object]:
-    config_file = write_release_config(tmp_path)
+def _build_supervisor(
+    tmp_path: Path,
+    *,
+    with_snapshot: bool = True,
+    region: str = "us",
+) -> tuple[ReleaseSupervisor, object]:
+    config_file = write_release_config(tmp_path, region=region)
     config = load_config(config_file)
     paths = resolve_paths(config_file, config)
     _write_json(paths.inventory_path, {"home": {"id": 12345, "name": "Test Home"}, "devices": []})
@@ -100,6 +106,23 @@ def _build_supervisor_with_protocol_toggle(
     _seed_cloud_snapshot(paths.cloud_snapshot_path)
     supervisor = ReleaseSupervisor(config=config, paths=paths)
     return supervisor, paths
+
+
+def test_hawk_auth_failures_record_the_reason(tmp_path: Path) -> None:
+    supervisor, paths = _build_supervisor(tmp_path)
+    client = TestClient(supervisor.app)
+
+    unauth_inbox = client.get("/user/inbox/latest")
+    assert unauth_inbox.status_code == 401
+    assert unauth_inbox.json()["data"]["reason"] == "missing_authorization"
+
+    log_entries = [
+        json.loads(line)
+        for line in paths.http_jsonl_path.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    failure = next(entry for entry in log_entries if entry.get("route") == "hawk_auth_failed")
+    assert failure["auth_reason"] == "missing_authorization"
 
 
 def test_protected_routes_require_native_token_and_hawk_auth(tmp_path: Path) -> None:
@@ -209,6 +232,77 @@ def test_local_pin_login_succeeds_without_imported_cloud_snapshot(tmp_path: Path
     user_info = client.get("/api/v1/userInfo", headers=_token_headers(login_payload))
     assert user_info.status_code == 200
     assert user_info.json()["data"]["email"] == "user@example.com"
+
+
+@pytest.mark.parametrize(
+    ("region", "country", "countrycode"),
+    [("eu", "DE", "49"), ("us", "US", "1")],
+)
+def test_local_pin_login_names_the_region_and_country_of_the_config(
+    tmp_path: Path,
+    region: str,
+    country: str,
+    countrycode: str,
+) -> None:
+    supervisor, _paths = _build_supervisor(tmp_path, with_snapshot=False, region=region)
+    client = TestClient(supervisor.app)
+
+    login_response = client.post(
+        "/api/v5/auth/email/login/code",
+        data={"country": "DE", "countryCode": "49", "email": "user@example.com", "code": "123456"},
+    )
+    assert login_response.status_code == 200
+    login_payload = login_response.json()["data"]
+    # The app stores "region" as RRUser.region, and the device plugin reads it
+    # as serverCode in fetchCountryInfo. Without it, the plugin looks the
+    # country up in its own server map, fails, and retries forever.
+    assert login_payload["region"] == region
+    assert login_payload["country"] == country
+    assert login_payload["countrycode"] == countrycode
+
+
+@pytest.mark.parametrize(("region", "country", "countrycode"), [("eu", "DE", "49"), ("us", "US", "1")])
+def test_url_and_user_info_routes_name_the_country_of_the_login_answer(
+    tmp_path: Path,
+    region: str,
+    country: str,
+    countrycode: str,
+) -> None:
+    supervisor, _paths = _build_supervisor(tmp_path, with_snapshot=False, region=region)
+    client = TestClient(supervisor.app)
+
+    login_response = client.post(
+        "/api/v5/auth/email/login/code",
+        data={"email": "user@example.com", "code": "123456"},
+    )
+    assert login_response.status_code == 200
+    login_payload = login_response.json()["data"]
+    assert (login_payload["country"], login_payload["countrycode"]) == (country, countrycode)
+
+    url_response = client.post("/api/v1/getUrlByEmail", data={"email": "user@example.com"})
+    assert url_response.status_code == 200
+    url_data = url_response.json()["data"]
+    assert (url_data["country"], url_data["countrycode"]) == (country, countrycode)
+
+    user_info = client.get("/api/v1/userInfo", headers=_token_headers(login_payload))
+    assert user_info.status_code == 200
+    user_data = user_info.json()["data"]
+    assert (user_data["country"], user_data["countrycode"]) == (country, countrycode)
+
+
+def test_user_info_prefers_the_country_of_the_cloud_snapshot(tmp_path: Path) -> None:
+    supervisor, paths = _build_supervisor(tmp_path, region="eu")
+    snapshot = json.loads(paths.cloud_snapshot_path.read_text(encoding="utf-8"))
+    snapshot["user_data"]["country"] = "AT"
+    _write_json(paths.cloud_snapshot_path, snapshot)
+    client = TestClient(supervisor.app)
+
+    user_info = client.get(
+        "/api/v1/userInfo",
+        headers={"Authorization": "local-token-123", "header_username": "local-rruid-123"},
+    )
+    assert user_info.status_code == 200
+    assert user_info.json()["data"]["country"] == "AT"
 
 
 def test_protected_routes_skip_protocol_auth_when_disabled(tmp_path: Path) -> None:
@@ -526,3 +620,52 @@ def test_local_issued_and_imported_sessions_coexist(tmp_path: Path) -> None:
         },
     )
     assert imported_hawk_response.status_code == 200
+
+
+def test_long_lived_session_survives_many_later_app_logins(tmp_path: Path) -> None:
+    supervisor, paths = _build_supervisor(tmp_path)
+    base_user_data = load_cloud_user_data(supervisor.context) or {}
+
+    # An integration logs in once and keeps its MQTT session for a long time.
+    integration_session = supervisor.protocol_auth.issue_local_session(base_user_data, source="integration")
+    integration_user = next(
+        user
+        for user in supervisor.protocol_auth.availability().users
+        if user.token == integration_session["token"]
+    )
+
+    # The app logs in again after every reinstall.
+    for index in range(12):
+        supervisor.protocol_auth.issue_local_session(base_user_data, source=f"app_login_{index}")
+
+    auth_store = ProtocolAuthStore(
+        paths.cloud_snapshot_path,
+        session_store_path=paths.protocol_auth_sessions_path,
+    )
+    accepted, reason, _user = auth_store.verify_user_mqtt_credentials(
+        integration_user.mqtt_username,
+        integration_user.mqtt_password,
+    )
+    assert accepted, reason
+
+
+def test_persisted_sessions_are_still_capped(tmp_path: Path) -> None:
+    supervisor, paths = _build_supervisor(tmp_path)
+    base_user_data = load_cloud_user_data(supervisor.context) or {}
+    auth_store = ProtocolAuthStore(
+        paths.cloud_snapshot_path,
+        session_store_path=paths.protocol_auth_sessions_path,
+        max_persisted_sessions=3,
+    )
+
+    for index in range(5):
+        auth_store.issue_local_session(base_user_data, source=f"login_{index}")
+
+    assert len(auth_store.persisted_sessions()) == 3
+
+
+def test_agreement_latest_is_readable_before_login_on_both_paths() -> None:
+    # The route that answers is /api/v4/app/agreement/latest; it must be as public as the older path.
+    assert ReleaseSupervisor._required_protocol_auth("/api/v4/agreement/latest") is None
+    assert ReleaseSupervisor._required_protocol_auth("/api/v4/app/agreement/latest") is None
+    assert ReleaseSupervisor._required_protocol_auth("/api/v4/app/agreement/latest/") is None

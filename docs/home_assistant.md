@@ -62,8 +62,8 @@ If you need the MITM protocol sync secret for the Roborock app flow, sign in to 
 
 ### Beta add-on
 
-**Roborock Local Server Beta** is currently unused and remains on `1.1.0-rc2`.
-Install **Roborock Local Server** for the stable `1.1.0` release.
+**Roborock Local Server Beta** carries the `1.3.0-rc2` prerelease for testing.
+Install **Roborock Local Server** for the stable `1.2.1` release.
 
 Beta and stable keep separate data. See [switching from Beta to stable](updating.md#switching-from-beta-to-stable)
 if you tested an RC using the Beta add-on.
@@ -157,6 +157,14 @@ If you would like to avoid deleting the integration, you must update the URLs in
    *(If you customized `https_port` or `mqtt_tls_port`, use those port numbers instead.)*
 6. Save the file and restart Home Assistant.
 7. Re-enable the Roborock integration. If prompted to re-authenticate, enter your 6-digit `protocol_login_pin` as the code.
+
+The re-authentication form calls this field **verification code**, but the local
+server expects the configured `protocol_login_pin`; it does not send an email.
+Until re-authentication finishes, HA can still attempt MQTT login with its old
+cloud credentials and produce `invalid_mqtt_credentials` in the server logs.
+If that continues after accepting the local PIN, use the troubleshooting below.
+This distinction was reported in
+[#156](https://github.com/Python-roborock/local_roborock_server/issues/156).
 
 ### Troubleshooting
 

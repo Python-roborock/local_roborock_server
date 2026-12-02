@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import ipaddress
+import os
 from pathlib import Path
 import re
 import tomllib
@@ -41,6 +42,22 @@ class BrokerConfig:
 @dataclass(frozen=True)
 class StorageConfig:
     data_dir: str
+
+
+@dataclass(frozen=True)
+class LoggingConfig:
+    max_size_mb: int = 10
+    backup_count: int = 3
+
+    def __post_init__(self) -> None:
+        for name, minimum, maximum in (("max_size_mb", 1, 1024), ("backup_count", 0, 20)):
+            value = getattr(self, name)
+            if type(value) is not int or not minimum <= value <= maximum:
+                raise ValueError(f"logging.{name} must be an integer between {minimum} and {maximum}")
+
+    @property
+    def max_bytes(self) -> int:
+        return self.max_size_mb * 1024 * 1024
 
 
 @dataclass(frozen=True)
@@ -89,6 +106,13 @@ class TurnConfig:
 
 
 @dataclass(frozen=True)
+class MatterConfig:
+    """Matter setup for robots: the key a robot downloads comes from Roborock's cloud."""
+
+    key_proxy: bool = False
+
+
+@dataclass(frozen=True)
 class AppConfig:
     network: NetworkConfig
     broker: BrokerConfig
@@ -96,6 +120,8 @@ class AppConfig:
     tls: TlsConfig
     admin: AdminConfig
     turn: TurnConfig = TurnConfig()
+    logging: LoggingConfig = LoggingConfig()
+    matter: MatterConfig = MatterConfig()
 
 
 @dataclass(frozen=True)
@@ -232,6 +258,16 @@ def _as_bool(value: object, default: bool) -> bool:
     return bool(value)
 
 
+def _matter_key_proxy_enabled(from_file: bool) -> bool:
+    """The env var wins when set, so the proxy can also be switched on for a config.toml that already exists."""
+    override = os.environ.get("ROBOROCK_SERVER_MATTER_KEY_PROXY", "").strip().lower()
+    if override in {"1", "true", "yes", "on"}:
+        return True
+    if override in {"0", "false", "no", "off"}:
+        return False
+    return from_file
+
+
 def load_config(path: str | Path) -> AppConfig:
     config_path = Path(path).resolve()
     parsed = tomllib.loads(config_path.read_text(encoding="utf-8"))
@@ -239,9 +275,11 @@ def load_config(path: str | Path) -> AppConfig:
     network = _get_section(parsed, "network")
     broker = _get_section(parsed, "broker")
     storage = _get_section(parsed, "storage")
+    logging = _get_section(parsed, "logging")
     tls = _get_section(parsed, "tls")
     admin = _get_section(parsed, "admin")
     turn = _get_section(parsed, "turn")
+    matter = _get_section(parsed, "matter")
     turn_mode = str(turn.get("mode", "external" if _as_bool(turn.get("enabled"), False) else "disabled")).strip().lower()
     broker_mode = str(broker.get("mode", "embedded")).strip().lower()
     if broker_mode not in {"embedded", "external"}:
@@ -306,6 +344,10 @@ def load_config(path: str | Path) -> AppConfig:
         storage=StorageConfig(
             data_dir=str(storage.get("data_dir", "/data")).strip() or "/data",
         ),
+        logging=LoggingConfig(
+            max_size_mb=logging.get("max_size_mb", LoggingConfig.max_size_mb),
+            backup_count=logging.get("backup_count", LoggingConfig.backup_count),
+        ),
         tls=TlsConfig(
             mode=tls_mode,
             base_domain=(
@@ -325,6 +367,7 @@ def load_config(path: str | Path) -> AppConfig:
             cert_file=str(tls.get("cert_file", "")).strip(),
             key_file=str(tls.get("key_file", "")).strip(),
         ),
+        matter=MatterConfig(key_proxy=_matter_key_proxy_enabled(_as_bool(matter.get("key_proxy"), False))),
         admin=AdminConfig(
             password_hash=_require_non_empty(admin.get("password_hash"), "admin.password_hash"),
             session_secret=_require_non_empty(admin.get("session_secret"), "admin.session_secret"),

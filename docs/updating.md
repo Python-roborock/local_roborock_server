@@ -16,6 +16,11 @@ Use this page when moving an existing install to a newer stable release.
 
 ## Updating From A Stable Or RC Release
 
+Builds with automatic [log retention](logging.md) apply a default of 10 MiB per
+file with three backups, including to existing installations. On first startup,
+oversized logs are trimmed after state recovery; copy any historical logs you
+need before upgrading.
+
 If you were already on a stable release such as `0.0.5`, `0.0.6`, `1.0.0`, or a late release candidate, updating should usually not require manual migration.
 
 After updating:
@@ -71,7 +76,7 @@ The add-on does not automatically rewrite Home Assistant's Roborock integration 
 
 ### Switching From Beta To Stable
 
-The Beta add-on is currently unused. For `1.2.1`, use **Roborock Local Server**.
+The Beta add-on carries the `1.3.0-rc2` prerelease. The stable release is `1.2.1`, in **Roborock Local Server**.
 Back up Beta before switching, then stop it and disable **Start on boot** before
 starting stable on the same ports.
 

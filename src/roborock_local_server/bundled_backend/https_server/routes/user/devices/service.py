@@ -9,11 +9,87 @@ from typing import Any, Sequence
 
 from roborock_local_server.inventory import _extract_inventory_vacuums
 from roborock_local_server.inventory import _merge_vacuum_state
-from shared.constants import DEFAULT_PRODUCT_SCHEMA, DEFAULT_TIMEZONE
+from shared.constants import DEFAULT_PRODUCT_SCHEMA
 from shared.context import ServerContext
-from shared.data_helpers import as_bool, as_int, default_product_name, get_value
-from shared.inventory_io import WEB_API_INVENTORY_FILE, load_inventory
+from shared.data_helpers import as_bool, as_int, default_product_name, default_timezone, get_value
+from shared.inventory_io import (
+    DEVICE_OVERRIDES_KEY,
+    WEB_API_INVENTORY_FILE,
+    device_overrides,
+    inventory_mutation,
+    load_inventory,
+    write_inventory,
+)
+from shared.schedule_runner import next_fire_time_utc
 _DEFAULT_DEVICE_NAME = "Vacuum 1"
+_MAX_DEVICE_NAME_LENGTH = 64
+_DEVICE_COLLECTIONS = ("devices", "receivedDevices", "received_devices")
+
+
+def _apply_device_overrides(ctx: ServerContext, home_data: dict[str, Any]) -> dict[str, Any]:
+    overrides = device_overrides(load_inventory(ctx))
+    if not overrides:
+        return home_data
+    out = dict(home_data)
+    for key in _DEVICE_COLLECTIONS:
+        devices = home_data.get(key)
+        if not isinstance(devices, list):
+            continue
+        updated: list[Any] = []
+        for device in devices:
+            override = overrides.get(str(get_value(device, "duid", "did", default="")).strip()) if isinstance(device, dict) else None
+            if override:
+                device = {**device, **override}
+            updated.append(device)
+        out[key] = updated
+    return out
+
+
+def parse_device_name(value: Any) -> str | None:
+    name = str(value or "").strip()
+    if not name or len(name) > _MAX_DEVICE_NAME_LENGTH:
+        return None
+    return name
+
+
+def parse_strict_bool(value: Any) -> bool | None:
+    text = str(value or "").strip().lower()
+    if text == "true":
+        return True
+    if text == "false":
+        return False
+    return None
+
+
+def _device_known(ctx: ServerContext, device_id: str) -> bool:
+    if not device_id:
+        return False
+    inventory = load_inventory(ctx)
+    if _find_device_record((_load_cloud_home_data(ctx), inventory), device_id):
+        return True
+    return any(
+        str(get_value(item, "duid", "did", default="")).strip() == device_id
+        for key in ("devices", "receivedDevices")
+        for item in (_home_data(ctx).get(key) or [])
+        if isinstance(item, dict)
+    )
+
+
+@inventory_mutation
+def store_device_settings(ctx: ServerContext, device_id: str, updates: dict[str, Any]) -> bool:
+    """Persist local name/silentOtaSwitch overrides for a known device; False if unknown or unwritable."""
+    if not updates or not _device_known(ctx, device_id):
+        return False
+    inventory = load_inventory(ctx)
+    stored = device_overrides(inventory)
+    stored[device_id] = {**stored.get(device_id, {}), **updates}
+    inventory[DEVICE_OVERRIDES_KEY] = stored
+    # Also mirror onto inventory records so readers of the raw inventory see the change.
+    for key in ("devices", "received_devices", "receivedDevices"):
+        for item in inventory.get(key) or []:
+            if isinstance(item, dict) and str(get_value(item, "duid", "did", default="")).strip() == device_id:
+                item.update(updates)
+    return write_inventory(ctx, inventory)
 
 
 def _has_value(value: Any) -> bool:
@@ -168,6 +244,7 @@ def _normalize_devices(
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     products_by_id: dict[str, dict[str, Any]] = {}
     devices: list[dict[str, Any]] = []
+    fallback_timezone = default_timezone(ctx)
     for index, raw in enumerate(devices_raw):
         raw_item = raw if isinstance(raw, dict) else {}
         fallback_duid = ctx.duid if index == 0 else f"{ctx.duid}_{index + 1}"
@@ -185,7 +262,7 @@ def _normalize_devices(
         model = str(get_value(raw_item, "model", default="roborock.vacuum.a117"))
         category = str(get_value(raw_item, "category", default="robot.vacuum.cleaner"))
         product_name = str(get_value(raw_item, "product_name", "productName", default=default_product_name(model)))
-        timezone = str(get_value(raw_item, "timezone", "timeZoneId", "time_zone_id", default=DEFAULT_TIMEZONE))
+        timezone = str(get_value(raw_item, "timezone", "timeZoneId", "time_zone_id", default=fallback_timezone))
         room_id_value = get_value(raw_item, "room_id", "roomId")
         room_id = as_int(room_id_value, 0) if room_id_value is not None else None
         device = {
@@ -314,7 +391,7 @@ def _apply_runtime_online_status(ctx: ServerContext, home_data: dict[str, Any]) 
 def enrich_home_data_with_cloud_snapshot(ctx: ServerContext, home_data: dict[str, Any]) -> dict[str, Any]:
     cloud_home_data = _load_cloud_home_data(ctx) or {}
     if not cloud_home_data:
-        return home_data
+        return _apply_device_overrides(ctx, home_data)
 
     enriched_home = dict(home_data)
 
@@ -389,7 +466,7 @@ def enrich_home_data_with_cloud_snapshot(ctx: ServerContext, home_data: dict[str
         if enriched_devices:
             enriched_home[collection_key] = enriched_devices
 
-    return enriched_home
+    return _apply_device_overrides(ctx, enriched_home)
 
 
 def _home_data(ctx: ServerContext) -> dict[str, Any]:
@@ -427,7 +504,7 @@ def _home_data(ctx: ServerContext) -> dict[str, Any]:
 
     home["id"] = resolve_home_id(home, cloud_home_data, default=0)
     home["name"] = str(get_value(home, "name", "home_name", default="Local Home"))
-    return _apply_runtime_online_status(ctx, home)
+    return _apply_runtime_online_status(ctx, _apply_device_overrides(ctx, home))
 
 
 def device_detail_payload(ctx: ServerContext, device_id: str) -> dict[str, Any]:
@@ -449,6 +526,7 @@ def device_detail_payload(ctx: ServerContext, device_id: str) -> dict[str, Any]:
         {},
     )
     raw_device = _find_device_record((cloud_home_data, inventory), device_id)
+    raw_device.update(device_overrides(inventory).get(device_id, {}))
 
     product_id = str(
         get_value(
@@ -552,7 +630,7 @@ def device_detail_payload(ctx: ServerContext, device_id: str) -> dict[str, Any]:
                 "timeZoneId",
                 "time_zone_id",
                 "timezone",
-                default=get_value(normalized_device, "timeZoneId", default=DEFAULT_TIMEZONE),
+                default=get_value(normalized_device, "timeZoneId", default=default_timezone(ctx)),
             )
         ),
         "iconUrl": str(
@@ -652,6 +730,12 @@ def device_jobs_payload(ctx: ServerContext, device_id: str) -> list[dict[str, An
         payload["repeated"] = as_bool(get_value(raw, "repeated", default=True), True)
         payload["enabled"] = as_bool(get_value(raw, "enabled", default=True), True)
         payload["param"] = get_value(raw, "param", default={}) or {}
+        # The same zone as the schedule runner, so nextFireTime names the time the job runs.
+        upcoming = next_fire_time_utc(payload, default_timezone=default_timezone(ctx))
+        if upcoming is not None:
+            payload["nextFireTime"] = upcoming.strftime("%Y-%m-%dT%H:%M:%S.000+00:00")
+        else:
+            payload.pop("nextFireTime", None)
         schedules.append(payload)
     return schedules
 

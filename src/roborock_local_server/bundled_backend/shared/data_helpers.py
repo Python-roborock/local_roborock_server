@@ -4,6 +4,8 @@ import hashlib
 from datetime import datetime, timezone
 from typing import Any, TYPE_CHECKING
 
+from .constants import DEFAULT_TIMEZONE
+
 if TYPE_CHECKING:
     from .context import ServerContext
 
@@ -44,8 +46,38 @@ def stable_int(seed: str) -> int:
     return int(hashlib.sha256(seed.encode("utf-8")).hexdigest()[:12], 16)
 
 
+def model_product_ids(cloud_products: Any) -> dict[str, int]:
+    """Map model -> numeric product id from a cloud /api/v5/product payload."""
+    ids: dict[str, int] = {}
+    category_details = cloud_products.get("categoryDetailList") if isinstance(cloud_products, dict) else None
+    for category_detail in category_details or []:
+        for product in (category_detail or {}).get("productList") or []:
+            model = str(product.get("model") or "").strip().lower()
+            product_id = as_int(product.get("id"), 0)
+            if model and product_id > 0:
+                ids[model] = product_id
+    return ids
+
+
 def default_home_id(ctx: ServerContext) -> int:
     return stable_int(f"{ctx.duid}:home")
+
+
+REGION_TIMEZONES: dict[str, str] = {
+    "eu": "Europe/Berlin",
+    "us": "America/New_York",
+    "cn": "Asia/Shanghai",
+    "ru": "Europe/Moscow",
+}
+
+
+def default_timezone(ctx: ServerContext) -> str:
+    """Return network.timezone if set, else the timezone of the region."""
+    if ctx.timezone and ctx.timezone.strip():
+        return ctx.timezone.strip()
+
+    region = (ctx.region or "").strip().lower()
+    return REGION_TIMEZONES.get(region, DEFAULT_TIMEZONE)
 
 
 def default_product_name(model: str) -> str:
