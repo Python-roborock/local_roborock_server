@@ -159,7 +159,7 @@ class NativeCoordinatorTests(unittest.IsolatedAsyncioTestCase):
             async def close(self):
                 robot.calls.append("close")
 
-        self.network = patch.dict("sys.modules", {"shared.routine_runner": SimpleNamespace(_RoutineMqttClient=Client)})
+        self.network = patch.dict("sys.modules", {"shared.routine_runner": SimpleNamespace(RoutineMqttClient=Client)})
         self.network.start()
         self.addCleanup(self.network.stop)
 

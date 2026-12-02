@@ -46,7 +46,7 @@ async def sync_timer(
     context: Any, duid: str, name: str, enabled: bool, *, check_current: Callable[[], None],
 ) -> str:
     """Update only the named timer; a fresh read is the success criterion, and a lost ack is read back, not resent."""
-    from shared.routine_runner import _RoutineMqttClient
+    from shared.routine_runner import RoutineMqttClient
 
     device = context.runtime_credentials.resolve_device(duid=duid)
     if device is None or not device.get("localkey"):
@@ -56,7 +56,7 @@ async def sync_timer(
     write_attempted = False
     try:
         async with asyncio.timeout(45):
-            client = _RoutineMqttClient(context, device, logging.getLogger(__name__))
+            client = RoutineMqttClient(context, device, logging.getLogger(__name__))
             await client.connect()
             timer = _timer_entry(await client.send_command(TimerCommand.GET, []), name)
             current = "on" if timer.enabled else "off"
@@ -184,14 +184,14 @@ class NativeScheduleSync:
             return
 
     async def _client(self, duid: str, device: dict[str, Any]) -> Any:
-        from .routine_runner import _RoutineMqttClient
+        from .routine_runner import RoutineMqttClient
 
         localkey = str(device.get("localkey") or "")
         cached = self._clients.get(duid)
         if cached is not None and cached[0] == localkey:
             return cached[1]
         await self._drop_client(duid)
-        client = _RoutineMqttClient(self.context, device, _LOGGER)
+        client = RoutineMqttClient(self.context, device, _LOGGER)
         await client.connect()
         self._clients[duid] = (localkey, client)
         return client

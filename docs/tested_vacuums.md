@@ -145,10 +145,10 @@ Cloudflare can provide DNS validation for several certificate issuers. Its use a
 | QRevo S Pro (a326) | `02.36.38` | ❓ | ❓ | ✅ | ❓ | [#132](https://github.com/Python-roborock/local_roborock_server/issues/132) |
 | QRevo S Pro (a326) | `02.49.24` | ✅ | ❓ | ✅ | ❓ | [#156](https://github.com/Python-roborock/local_roborock_server/issues/156), [#186](https://github.com/Python-roborock/local_roborock_server/issues/186) |
 | QRevo Slim | `02.43.38` | ✅ | ❓ | ❓ | ❓ | [#175](https://github.com/Python-roborock/local_roborock_server/issues/175) |
+| QX Revo Ultra 2 (a298) | `02.15.44` | ✅ | ✅ | ✅ | ❓ | [#193](https://github.com/Python-roborock/local_roborock_server/issues/193) |
 | QX Revo Plus (Costco version) | Not reported | ❓ | ❓ | ✅ | ❓ | [#89](https://github.com/Python-roborock/local_roborock_server/pull/89) |
 | QX Revo Plus (Costco version) | `02.49.24` | ✅ | ❓ | ❓ | ❓ | [#147](https://github.com/Python-roborock/local_roborock_server/issues/147) |
 | QX Revo Plus (a168 as reported) | `02.27.40` | ✅ | ❓ | ❓ | ❓ | [#248](https://github.com/Python-roborock/local_roborock_server/issues/248) |
-| QX Revo Ultra 2 (a298) | `02.15.44` | ❓ | ✅ | ❓ | ❓ | [#193](https://github.com/Python-roborock/local_roborock_server/issues/193) |
 
 Setup notes:
 
@@ -181,7 +181,7 @@ Setup notes:
 - QRevo S5V `02.33.88`: maps were not saved because `lab_status` was off and the LocalRock toggle was greyed out. Sending `set_lab_status` with `[{"lab_status": 1}]` from Home Assistant's `vacuum.send_command` enabled it.
 - QRevo Slim: the certificate was issued through Pangolin (Traefik) and reported as ZeroSSL.
 - QRevo Master: the SSL.com result used a Sectigo Public Server Authentication CA DV R36 chain and a workaround for the proxy MQTT onboarding issue in [#83](https://github.com/Python-roborock/local_roborock_server/issues/83).
-- QX Revo Ultra 2: shares its model code and firmware with the QRevo Edge 2 Set. Public key recovery used header samples while query samples stayed at 0, which is expected.
+- QX Revo Ultra 2 (a298): shares its model code and firmware (`02.15.44`) with the QRevo Edge 2 Set row. Onboarded with the project CLI after LocalRock's v5 auth flow returned `401 missing_authorization`. Public key recovery used `header_samples` rather than `query_samples`. Cloud-free operation was verified under a full router outbound block, and the `/f/c` rrcheck was accepted on 6 daily requests over 5 days. Live video works with the provided TURN relay and a video-only WebRTC offer; remote viewing needs the local two-key activation in [camera.md](camera.md), which `camera-activate` performs.
 
 The [report details](compatibility_reports.md) retain the newer setup profiles,
 camera qualifications, and unresolved requests behind these results.

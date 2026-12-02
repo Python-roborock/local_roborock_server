@@ -252,7 +252,7 @@ def test_run_scene_syncs_scene_tids_before_step_commands(tmp_path: Path, monkeyp
             async def wait_for_step_complete(self) -> None:
                 return None
 
-        monkeypatch.setattr(routine_runner_module, "_RoutineMqttClient", FakeRoutineClient)
+        monkeypatch.setattr(routine_runner_module, "RoutineMqttClient", FakeRoutineClient)
 
         runner = RoutineRunner(_test_context(tmp_path))
         await runner._run_scene(scene=current_scene, steps=parse_scene_steps(current_scene))
@@ -302,7 +302,7 @@ def test_run_scene_sends_repeat_times_as_object_before_app_start(
             async def wait_for_step_complete(self) -> None:
                 return None
 
-        monkeypatch.setattr(routine_runner_module, "_RoutineMqttClient", FakeRoutineClient)
+        monkeypatch.setattr(routine_runner_module, "RoutineMqttClient", FakeRoutineClient)
 
         runner = RoutineRunner(_test_context(tmp_path))
         await runner._run_scene(scene=scene, steps=parse_scene_steps(scene))
@@ -425,7 +425,7 @@ def test_run_scene_retries_step_start_when_device_is_action_locked(tmp_path: Pat
             async def wait_for_dock_settle(self, *, initial_delay_seconds=15.0) -> None:
                 settle_calls.append(float(initial_delay_seconds))
 
-        monkeypatch.setattr(routine_runner_module, "_RoutineMqttClient", FakeRoutineClient)
+        monkeypatch.setattr(routine_runner_module, "RoutineMqttClient", FakeRoutineClient)
 
         runner = RoutineRunner(_test_context(tmp_path))
         await runner._run_scene(scene=scene, steps=parse_scene_steps(scene))
@@ -452,7 +452,7 @@ def test_run_scene_retries_step_start_when_device_is_action_locked(tmp_path: Pat
 
 
 class _ScriptedStatusClient:
-    """Minimal stand-in for _RoutineMqttClient that replays a status sequence."""
+    """Minimal stand-in for RoutineMqttClient that replays a status sequence."""
 
     def __init__(self, status_sequence: list[dict]) -> None:
         self._statuses = [StatusV2.from_dict(s) for s in status_sequence]
@@ -472,10 +472,10 @@ class _ScriptedStatusClient:
 
 
 _ScriptedStatusClient.wait_for_step_complete = (
-    routine_runner_module._RoutineMqttClient.wait_for_step_complete
+    routine_runner_module.RoutineMqttClient.wait_for_step_complete
 )
 _ScriptedStatusClient.wait_for_dock_settle = (
-    routine_runner_module._RoutineMqttClient.wait_for_dock_settle
+    routine_runner_module.RoutineMqttClient.wait_for_dock_settle
 )
 
 
@@ -795,7 +795,7 @@ def test_run_scene_with_unset_mop_mode_reaches_app_start(tmp_path: Path, monkeyp
             async def wait_for_step_complete(self) -> None:
                 return None
 
-        monkeypatch.setattr(routine_runner_module, "_RoutineMqttClient", FakeRoutineClient)
+        monkeypatch.setattr(routine_runner_module, "RoutineMqttClient", FakeRoutineClient)
 
         runner = RoutineRunner(_test_context(tmp_path))
         await runner._run_scene(scene=scene, steps=parse_scene_steps(scene))
@@ -844,7 +844,7 @@ def test_run_scene_skips_unsupported_setting_and_still_starts(
             async def wait_for_step_complete(self) -> None:
                 return None
 
-        monkeypatch.setattr(routine_runner_module, "_RoutineMqttClient", FakeRoutineClient)
+        monkeypatch.setattr(routine_runner_module, "RoutineMqttClient", FakeRoutineClient)
 
         runner = RoutineRunner(_test_context(tmp_path))
         await runner._run_scene(scene=scene, steps=parse_scene_steps(scene))
@@ -877,7 +877,7 @@ def test_run_scene_aborts_when_start_command_is_unsupported(tmp_path: Path, monk
             async def wait_for_step_complete(self) -> None:
                 return None
 
-        monkeypatch.setattr(routine_runner_module, "_RoutineMqttClient", FakeRoutineClient)
+        monkeypatch.setattr(routine_runner_module, "RoutineMqttClient", FakeRoutineClient)
 
         runner = RoutineRunner(_test_context(tmp_path))
         with pytest.raises(RoborockUnsupportedFeature):
@@ -915,7 +915,7 @@ def _run_schedule_step(tmp_path: Path, monkeypatch, step: RoutineStep, *, refuse
         async def wait_for_step_complete(self) -> None:
             return None
 
-    monkeypatch.setattr(routine_runner_module, "_RoutineMqttClient", FakeRoutineClient)
+    monkeypatch.setattr(routine_runner_module, "RoutineMqttClient", FakeRoutineClient)
     scene = _scene(scene_id=1, device_id="6HL2zfniaoYYV01CkVuhkO", name="Schedule 1")
     runner = RoutineRunner(_test_context(tmp_path))
     return sent_commands, asyncio.run(runner._run_steps(scene=scene, steps=[step], sync_scene_tids=False))
@@ -992,7 +992,7 @@ def _run_schedule_step_refusing(tmp_path: Path, monkeypatch, step: RoutineStep, 
         async def wait_for_step_complete(self) -> None:
             return None
 
-    monkeypatch.setattr(routine_runner_module, "_RoutineMqttClient", FakeRoutineClient)
+    monkeypatch.setattr(routine_runner_module, "RoutineMqttClient", FakeRoutineClient)
     scene = _scene(scene_id=1, device_id="6HL2zfniaoYYV01CkVuhkO", name="Schedule 1")
     runner = RoutineRunner(_test_context(tmp_path))
     with pytest.raises(RoborockException):
@@ -1051,7 +1051,7 @@ def test_a_native_schedule_requires_one_enabled_robot_timer(
         async def send_command(self, command, params=None):
             sent.append(command)
             return timers
-    monkeypatch.setattr(routine_runner_module, "_RoutineMqttClient", Client)
+    monkeypatch.setattr(routine_runner_module, "RoutineMqttClient", Client)
     runner = RoutineRunner(_test_context(tmp_path))
     scene = _scene(scene_id=1, device_id="6HL2zfniaoYYV01CkVuhkO", name="Schedule 1")
     asyncio.run(runner._run_steps(scene=scene, steps=[_server_start_step(name="timer")], sync_scene_tids=False))
@@ -1068,7 +1068,7 @@ def test_offline_timer_read_never_publishes_a_start(tmp_path, monkeypatch):
         async def send_command(self, command, params=None):
             sent.append(command)
             raise RoutineExecutionError("timed out")
-    monkeypatch.setattr(routine_runner_module, "_RoutineMqttClient", Client)
+    monkeypatch.setattr(routine_runner_module, "RoutineMqttClient", Client)
     runner = RoutineRunner(_test_context(tmp_path))
     scene = _scene(scene_id=1, device_id="6HL2zfniaoYYV01CkVuhkO", name="Schedule 1")
     with pytest.raises(RoutineExecutionError, match="timed out"):
@@ -1099,7 +1099,7 @@ def test_dispatch_rechecks_job_and_deadline_after_waiting_for_the_robot(tmp_path
             elif change == "delete":
                 schedule_store.delete_job(ctx, duid, 1)
             return [["timer", "on", 1]]
-    monkeypatch.setattr(routine_runner_module, "_RoutineMqttClient", Client)
+    monkeypatch.setattr(routine_runner_module, "RoutineMqttClient", Client)
     deadline = datetime.now(timezone.utc) + timedelta(seconds=-1 if change == "expire" else 60)
     runner = RoutineRunner(ctx)
     asyncio.run(runner._run_steps(scene=_scene(scene_id=1, device_id=duid, name="Schedule 1"),
@@ -1127,7 +1127,7 @@ def _run_native_step_against(tmp_path: Path, monkeypatch, timers) -> list:
                 return timers
             return ["ok"]
 
-    monkeypatch.setattr(routine_runner_module, "_RoutineMqttClient", Client)
+    monkeypatch.setattr(routine_runner_module, "RoutineMqttClient", Client)
     runner = RoutineRunner(_test_context(tmp_path))
     scene = _scene(scene_id=1, device_id="6HL2zfniaoYYV01CkVuhkO", name="Schedule 1")
     asyncio.run(runner._run_steps(scene=scene, steps=[_server_start_step(name="1765735413736")], sync_scene_tids=False))

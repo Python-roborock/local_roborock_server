@@ -312,7 +312,7 @@ def native_robot(monkeypatch):
         async def close(self):
             pass
 
-    monkeypatch.setattr(routine_runner, "_RoutineMqttClient", Client)
+    monkeypatch.setattr(routine_runner, "RoutineMqttClient", Client)
     return robot
 
 
