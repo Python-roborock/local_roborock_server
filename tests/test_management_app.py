@@ -448,3 +448,26 @@ def test_generated_setup_token_is_exposed_and_wizard_asks_for_it(tmp_path: Path)
         "/admin/api/setup", json=_VALID_PAYLOAD, headers={"X-Setup-Token": app.state.setup_token}
     )
     assert response.status_code == 200
+
+
+def test_submit_setup_reports_unreplaceable_config_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    config_file = tmp_path / "config.toml"
+    config_file.write_text(_PARTIAL_CONFIG_MISSING_ADMIN, encoding="utf-8")
+
+    def _fail(*args, **kwargs):
+        raise OSError(16, "Device or resource busy")
+
+    monkeypatch.setattr("roborock_local_server.management_app.os.replace", _fail)
+    client = _client(create_management_app(config_file=config_file, setup_token=_TOKEN))
+
+    response = client.post(
+        "/admin/api/setup",
+        json={
+            "admin_password": "super-secret-password",
+            "protocol_login_email": "user@example.com",
+            "protocol_login_pin": "123456",
+        },
+    )
+
+    assert response.status_code == 500
+    assert "bind-mounted" in response.json()["error"]

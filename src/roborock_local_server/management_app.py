@@ -725,6 +725,17 @@ def create_management_app(
                     result_config_file = write_config_setup(config_file=config_file, answers=answers).config_file
         except (ValueError, FileExistsError) as exc:
             return JSONResponse({"error": str(exc)}, status_code=400)
+        except OSError as exc:
+            return JSONResponse(
+                {
+                    "error": (
+                        f"Cannot write the config file ({exc.strerror or exc}). If config.toml is a "
+                        "bind-mounted single file, mount its directory instead, or set the values "
+                        "with environment variables."
+                    )
+                },
+                status_code=500,
+            )
         if on_configured is not None:
             on_configured()
         return JSONResponse({"ok": True, "config_file": str(result_config_file)})
