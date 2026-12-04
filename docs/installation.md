@@ -120,6 +120,8 @@ If your model already has certificate notes on the tested-vacuums page, follow t
    also refuses requests that are not same-origin `application/json`, and never modifies a `config.toml`
    whose `[admin]` section already exists but is invalid; fix that by hand instead.
 
+   The first-run wizard is served over plain HTTP, so the setup token and admin password cross the LAN unencrypted during first setup. Run it on a trusted network.
+
    The wizard asks for:
 
    - `stack_fqdn` (must start with `api-`)
