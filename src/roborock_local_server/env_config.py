@@ -597,6 +597,10 @@ def _write_private_file(path: Path, text: str) -> None:
         # a bind-mounted single file cannot be replaced; write it in place instead
         temp.unlink(missing_ok=True)
         path.write_text(text, encoding="utf-8", newline="")
+        try:
+            os.chmod(path, 0o600)
+        except OSError:
+            pass
 
 
 def write_config_from_env(

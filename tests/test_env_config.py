@@ -408,3 +408,24 @@ def test_write_config_from_env_replaces_atomically_with_private_mode(
     assert not (tmp_path / "config.toml.tmp").exists()
     if os.name != "nt":
         assert config_path.stat().st_mode & 0o777 == 0o600
+
+
+def test_write_private_file_fallback_keeps_0600(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import os
+    import sys
+
+    from roborock_local_server import env_config
+
+    def _fail(*args, **kwargs):
+        raise OSError("busy")
+
+    monkeypatch.setattr(env_config.os, "replace", _fail)
+    target = tmp_path / "config.toml"
+    target.write_text("old", encoding="utf-8")
+    os.chmod(target, 0o644)
+
+    env_config._write_private_file(target, "new")
+
+    assert target.read_text(encoding="utf-8") == "new"
+    if sys.platform != "win32":
+        assert target.stat().st_mode & 0o777 == 0o600
