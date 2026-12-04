@@ -52,7 +52,7 @@ STARTABLE_STATES = ("idle", "failed", "wait_install")
 PACKAGE_HOSTS = frozenset({
     "rrpkg-us.roborock.com", "files.roborock.com", "app-files.roborock.com", "cn-app.roborock.com", "us-app.roborock.com",
     "cdn.awsusor0.fds.api.mi-img.com", "cdn.awssgp0.fds.api.mi-img.com", "cdn.cnbj2.fds.api.mi-img.com",
-    "cdn.ksyru0-eco.fds.api.mi-img.com",
+    "cdn.ksyru0-eco.fds.api.mi-img.com", "cdn.awsde0.fds.api.mi-img.com",
 })
 _PACKAGE_NAME = re.compile(r"^(.+?)_\d+_fullos\.")
 _PACKAGE_MD5 = re.compile(r"\.([0-9a-f]{32})\.signed\.pkg$")

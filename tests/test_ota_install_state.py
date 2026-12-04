@@ -78,3 +78,24 @@ def test_a_hand_edited_live_file_does_not_break_the_progress_update(tmp_path, mo
     installer._robot_state("other", "downloading", 5)
     assert installer.live_status("robot")["progress"] == "5"
     assert installer.live_status("bad") is None
+
+
+def test_a_refusal_before_the_robot_was_told_is_shown_briefly_and_survives_a_restart(tmp_path, monkeypatch) -> None:
+    from roborock_local_server.ota_install import OtaInstaller
+
+    supervisor = button_supervisor(tmp_path, monkeypatch, enable=True)
+    installer = supervisor.ota_installer
+    installer._set_live("robot", "FAILED", err_msg="refused", err_code=1, untouched=True)
+    installer._set_live("ran", "FAILED", err_msg="install failed", err_code=1)
+    assert installer.live_status("robot") == {"status": "FAILED", "progress": "", "errCode": 1, "errMsg": "refused"}
+    for duid in ("robot", "ran"):
+        installer._live[duid]["at"] -= installer.UNTOUCHED_SECONDS + 1
+        installer._live[duid]["wall"] -= installer.UNTOUCHED_SECONDS + 1
+    installer._save_live()
+    # The app's status poll goes to the cloud again, so the Update button comes back.
+    assert installer.live_status("robot") is None
+    assert installer.live_status("ran")["status"] == "FAILED"
+
+    restarted = OtaInstaller(supervisor)
+    assert restarted.live_status("robot") is None
+    assert restarted.live_status("ran")["status"] == "FAILED"
