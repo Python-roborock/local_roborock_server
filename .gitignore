@@ -11,6 +11,11 @@ secrets/
 config.toml
 mitm_logs
 .tmp*
+# Local setup scripts, notes, exports, backups, and temporary build files.
+/backups/
+/local-work/
+node_modules/
+tests/browser/artifacts/
 
 # Roborock iOS onboarding helper runtime files
 .roborock_onboard.conf
@@ -19,3 +24,4 @@ roborock_mitm.log
 .roborock_certificate.log
 .roborock_onboard.lock/
 .roborock_sessions/
+

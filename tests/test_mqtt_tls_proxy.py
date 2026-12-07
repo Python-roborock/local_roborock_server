@@ -2072,3 +2072,4 @@ def test_relay_teardown_keeps_the_tls_fd_until_the_other_relay_thread_is_done(tm
         proxy.stop()
         for sock in (robot, client_conn, backend_conn, broker):
             sock.close()
+
