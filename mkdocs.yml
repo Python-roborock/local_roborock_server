@@ -59,6 +59,7 @@ nav:
     - iOS App Onboarding Wizard: ios_mitm_onboarding.md
     - Camera (Live Video): camera.md
     - Matter: matter.md
+    - Firmware Updates: firmware_updates.md
   - Reference:
     - Log Retention: logging.md
     - Last-Known State: last_known_state.md
