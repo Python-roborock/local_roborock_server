@@ -1,9 +1,10 @@
 # Installation
 
-Start here for a first-time setup. The project supports two installation methods:
+Start here for a first-time setup. The project supports three installation methods:
 
 - Docker Compose on your own Linux host or VM
 - the Home Assistant add-on from this repository
+- the NixOS module from this repository
 
 After the stack is running, continue with [Onboarding](onboarding.md) to pair a vacuum.
 
@@ -142,6 +143,10 @@ If your model already has certificate notes on the tested-vacuums page, follow t
 ## Method 2: Home Assistant Add-on
 
 Use [Home Assistant](home_assistant.md) as the installation guide if you want to run the stack as a Home Assistant add-on instead of Docker Compose.
+
+## Method 3: NixOS
+
+Use [NixOS](nixos.md) as the installation guide if you want to run the stack as a NixOS service.
 
 ## After The Stack Starts
 

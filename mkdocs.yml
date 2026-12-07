@@ -51,6 +51,7 @@ nav:
   - Getting Started:
     - Installation: installation.md
     - Home Assistant: home_assistant.md
+    - NixOS: nixos.md
     - Cloudflare Setup: cloudflare_setup.md
     - Onboarding: onboarding.md
     - Updating: updating.md
