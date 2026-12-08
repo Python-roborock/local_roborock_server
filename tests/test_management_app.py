@@ -383,7 +383,7 @@ def test_complete_admin_section_replaces_file_atomically_and_keeps_crlf(tmp_path
         protocol_login_pin="123456",
     )
 
-    raw = config_file.read_text(encoding="utf-8", newline="")
+    raw = config_file.read_bytes().decode("utf-8")
     assert crlf in raw
     assert "\n" not in raw.replace(crlf, "")
     assert diagnose_config(config_file) == "ok"
