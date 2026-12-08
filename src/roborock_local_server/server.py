@@ -25,7 +25,7 @@ import uvicorn
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 from . import __version__
-from .certs import CertificateManager, certificate_expiry_unix_seconds
+from .certs import CertificateManager, SniCertificates, certificate_expiry_unix_seconds
 from .metrics import (
     MetricsDeviceRow,
     MetricsSnapshot,
@@ -228,6 +228,7 @@ class ManagedFastApiServer:
         tls_enabled: bool,
         cert_file: Path | None = None,
         key_file: Path | None = None,
+        sni_certificates: SniCertificates | None = None,
     ) -> None:
         self._app = app
         self._bind_host = bind_host
@@ -235,6 +236,7 @@ class ManagedFastApiServer:
         self._tls_enabled = tls_enabled
         self._cert_file = cert_file
         self._key_file = key_file
+        self._sni_certificates = sni_certificates
         self._server: uvicorn.Server | None = None
         self._serve_task: asyncio.Task[bool] | None = None
 
@@ -257,6 +259,11 @@ class ManagedFastApiServer:
                 ssl_ciphers="DEFAULT:@SECLEVEL=0",
             )
         config = uvicorn.Config(**config_kwargs)
+        if self._tls_enabled and self._sni_certificates is not None:
+            # Load now (serve() skips a loaded config) so the SSL context exists to hook.
+            config.load()
+            if config.ssl is not None:
+                self._sni_certificates.install(config.ssl)
         self._server = uvicorn.Server(config)
         self._serve_task = asyncio.create_task(self._server.serve(), name="release-https-server")
         await self._wait_started()
@@ -401,6 +408,7 @@ class ReleaseSupervisor:
         self._stop_event = asyncio.Event()
 
         self.certificate_manager = CertificateManager(config=config, paths=paths)
+        self.sni_certificates: SniCertificates | None = None
         self.session_manager = AdminSessionManager(
             secret=config.admin.session_secret,
             ttl_seconds=config.admin.session_ttl_seconds,
@@ -2277,6 +2285,7 @@ class ReleaseSupervisor:
             tls_enabled=local_tls,
             cert_file=cert_paths.cert_file if local_tls else None,
             key_file=cert_paths.key_file if local_tls else None,
+            sni_certificates=self.sni_certificates if local_tls else None,
         )
         await self._http_server.start()
         self.runtime_state.set_service("https_server", running=True, required=True, enabled=True)
@@ -2304,9 +2313,21 @@ class ReleaseSupervisor:
             tls_enabled=self._uses_local_tls(),
             on_onboarding_credentials_learned=self.persist_active_onboarding_device,
             on_device_firmware_reported=self.record_reported_firmware,
+            tls_context_hook=self.sni_certificates.install if self.sni_certificates is not None else None,
         )
         self._mqtt_proxy.start()
         self.runtime_state.set_service("mqtt_tls_proxy", running=True, required=True, enabled=True)
+
+    def _load_sni_certificates(self) -> None:
+        """Load tls.extra_certs, which both listeners serve to clients that ask for their names."""
+        extra_files = self.certificate_manager.extra_certificate_files
+        if not extra_files:
+            return
+        self.sni_certificates = SniCertificates(extra_files)
+        self.root_logger.info(
+            "Serving extra TLS certificates by server name (SNI) for: %s",
+            ", ".join(self.sni_certificates.names),
+        )
 
     async def reload_tls_services(self) -> None:
         """Load the current certificate into the running HTTPS and MQTT TLS listeners.
@@ -2322,6 +2343,10 @@ class ReleaseSupervisor:
             if self._mqtt_proxy is not None:
                 self._mqtt_proxy.reload_certificate(snapshot.cert_file, snapshot.key_file)
         self.certificate_manager.mark_certificate_applied()
+        if self.sni_certificates is not None:
+            # Both listeners look certificates up here on every handshake.
+            self.sni_certificates.load(self.certificate_manager.extra_certificate_files)
+            self.certificate_manager.mark_extra_certificates_applied()
         self.root_logger.info("Reloaded TLS certificate for HTTPS and MQTT listeners")
 
     async def _check_certificate(self) -> None:
@@ -2343,6 +2368,7 @@ class ReleaseSupervisor:
 
         if self._uses_local_tls():
             self.certificate_manager.ensure_certificate()
+            self._load_sni_certificates()
         self.refresh_inventory_state()
 
         if self.config.turn.mode == "provided":
