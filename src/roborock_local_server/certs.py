@@ -14,6 +14,7 @@ import tempfile
 from typing import Iterable, Iterator
 
 from cryptography import x509
+from cryptography.x509.oid import NameOID
 
 from .config import AppConfig, AppPaths
 
@@ -41,6 +42,82 @@ def validate_certificate_pair(cert_file: Path, key_file: Path) -> None:
     ctx.load_cert_chain(str(cert_file), str(key_file))
 
 
+def _certificate_dns_names(cert_file: Path) -> tuple[str, ...]:
+    """Return the host names the first (leaf) certificate in a PEM file covers.
+
+    Its DNS subject alternative names, or its common name when it has none.
+    """
+    certificate = x509.load_pem_x509_certificate(cert_file.read_bytes())
+    try:
+        san = certificate.extensions.get_extension_for_class(x509.SubjectAlternativeName)
+        names = [str(name) for name in san.value.get_values_for_type(x509.DNSName)]
+    except x509.ExtensionNotFound:
+        names = [str(attribute.value) for attribute in certificate.subject.get_attributes_for_oid(NameOID.COMMON_NAME)]
+    return tuple(name.strip().lower().rstrip(".") for name in names if name.strip())
+
+
+def _name_matches(pattern: str, server_name: str) -> bool:
+    """Match a certificate name against a requested host, with a wildcard covering one label."""
+    if pattern == server_name:
+        return True
+    if pattern.startswith("*."):
+        first_label, _, rest = server_name.partition(".")
+        return bool(first_label) and rest == pattern[2:]
+    return False
+
+
+class SniCertificates:
+    """Extra certificates (tls.extra_certs) chosen by the server name a client asks for.
+
+    The listeners keep serving their main certificate. A handshake whose server name
+    (SNI) one of these certificates covers gets that certificate instead. Robots, for
+    example, reach this server under a second name for some requests (the stack name
+    without its ``api-`` prefix, see docs/matter.md), which a CA that issues one name
+    per certificate cannot add to the main certificate.
+    """
+
+    def __init__(self, pairs: Iterable[tuple[Path, Path]] = ()) -> None:
+        self._entries: tuple[tuple[tuple[str, ...], ssl.SSLContext], ...] = ()
+        self.load(pairs)
+
+    @property
+    def names(self) -> tuple[str, ...]:
+        return tuple(name for names, _ in self._entries for name in names)
+
+    def load(self, pairs: Iterable[tuple[Path, Path]]) -> None:
+        """Load every cert/key pair. If any pair fails, keep the current certificates and raise."""
+        entries: list[tuple[tuple[str, ...], ssl.SSLContext]] = []
+        for cert_file, key_file in pairs:
+            ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            # Same security level as the listeners, so a cert they accept is accepted here.
+            ctx.set_ciphers("DEFAULT:@SECLEVEL=0")
+            ctx.load_cert_chain(str(cert_file), str(key_file))
+            names = _certificate_dns_names(cert_file)
+            if not names:
+                raise ValueError(f"Extra TLS certificate names no host: {cert_file}")
+            entries.append((names, ctx))
+        self._entries = tuple(entries)
+
+    def context_for(self, server_name: str | None) -> ssl.SSLContext | None:
+        """Return the context whose certificate covers server_name, or None for the main one."""
+        if not server_name:
+            return None
+        requested = server_name.strip().lower().rstrip(".")
+        for names, ctx in self._entries:
+            if any(_name_matches(pattern, requested) for pattern in names):
+                return ctx
+        return None
+
+    def install(self, ctx: ssl.SSLContext) -> None:
+        """Let a listener's context hand matching handshakes to an extra certificate."""
+        ctx.sni_callback = self._select
+
+    def _select(self, ssl_object: ssl.SSLObject, server_name: str | None, _ctx: ssl.SSLContext) -> None:
+        selected = self.context_for(server_name)
+        if selected is not None:
+            ssl_object.context = selected
+
+
 class CertificateManager:
     """Owns certificate provisioning for the release stack."""
 
@@ -51,30 +128,72 @@ class CertificateManager:
         # reported by ensure_certificate() that has not been applied yet.
         self._applied_signature: _FilesSignature | None = None
         self._pending_signature: _FilesSignature | None = None
+        # The same for the tls.extra_certs files, in every TLS mode.
+        self._applied_extra_signature: tuple[_FilesSignature, ...] | None = None
+        self._pending_extra_signature: tuple[_FilesSignature, ...] | None = None
 
     @property
     def certificate_paths(self) -> CertificatePaths:
         return CertificatePaths(cert_file=self.paths.cert_file, key_file=self.paths.key_file)
 
+    @property
+    def extra_certificate_files(self) -> tuple[tuple[Path, Path], ...]:
+        return self.paths.extra_cert_files
+
     def ensure_certificate(self) -> bool:
+        extra_changed = self._extra_files_changed()
         if self.config.tls.mode == "provided":
             if not self.paths.cert_file.exists():
                 raise FileNotFoundError(f"Provided TLS cert not found: {self.paths.cert_file}")
             if not self.paths.key_file.exists():
                 raise FileNotFoundError(f"Provided TLS key not found: {self.paths.key_file}")
-            return self._provided_files_changed()
+            provided_changed = self._provided_files_changed()
+            return provided_changed or extra_changed
         if not self._needs_refresh():
-            return False
+            return extra_changed
         self._provision_or_renew()
         return True
 
-    def _provided_files_signature(self) -> _FilesSignature:
-        cert_stat = self.paths.cert_file.stat()
-        key_stat = self.paths.key_file.stat()
+    @staticmethod
+    def _files_signature(cert_file: Path, key_file: Path) -> _FilesSignature:
+        cert_stat = cert_file.stat()
+        key_stat = key_file.stat()
         return (
             (cert_stat.st_ino, cert_stat.st_mtime_ns, cert_stat.st_size),
             (key_stat.st_ino, key_stat.st_mtime_ns, key_stat.st_size),
         )
+
+    def _provided_files_signature(self) -> _FilesSignature:
+        return self._files_signature(self.paths.cert_file, self.paths.key_file)
+
+    def _extra_files_changed(self) -> bool:
+        """Return True when a tls.extra_certs file differs from the ones being served.
+
+        Works like _provided_files_changed(): the first call records a baseline, and a change
+        stays reported until mark_extra_certificates_applied() is called.
+        """
+        if not self.paths.extra_cert_files:
+            return False
+        for cert_file, key_file in self.paths.extra_cert_files:
+            if not cert_file.exists():
+                raise FileNotFoundError(f"Extra TLS cert not found: {cert_file}")
+            if not key_file.exists():
+                raise FileNotFoundError(f"Extra TLS key not found: {key_file}")
+        signature = tuple(self._files_signature(cert, key) for cert, key in self.paths.extra_cert_files)
+        if self._applied_extra_signature is None:
+            self._applied_extra_signature = signature
+            return False
+        if signature == self._applied_extra_signature:
+            self._pending_extra_signature = None
+            return False
+        self._pending_extra_signature = signature
+        return True
+
+    def mark_extra_certificates_applied(self) -> None:
+        """Record the tls.extra_certs change last reported by ensure_certificate() as served."""
+        if self._pending_extra_signature is not None:
+            self._applied_extra_signature = self._pending_extra_signature
+            self._pending_extra_signature = None
 
     def _provided_files_changed(self) -> bool:
         """Return True when externally managed cert/key files differ from the ones being served.

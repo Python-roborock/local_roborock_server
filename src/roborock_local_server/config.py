@@ -61,6 +61,14 @@ class LoggingConfig:
 
 
 @dataclass(frozen=True)
+class ExtraCertificateConfig:
+    """A certificate served only to clients that ask for one of its names (SNI)."""
+
+    cert_file: str
+    key_file: str
+
+
+@dataclass(frozen=True)
 class TlsConfig:
     mode: str
     base_domain: str
@@ -75,6 +83,7 @@ class TlsConfig:
     acme_eab_hmac_key_file: str
     cert_file: str
     key_file: str
+    extra_certs: tuple[ExtraCertificateConfig, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -144,6 +153,8 @@ class AppPaths:
     acme_eab_hmac_key_file: Path
     cert_file: Path
     key_file: Path
+    # (cert_file, key_file) pairs from tls.extra_certs, resolved like cert_file/key_file.
+    extra_cert_files: tuple[tuple[Path, Path], ...] = ()
 
 
 def _get_section(parsed: dict[str, object], key: str) -> dict[str, object]:
@@ -268,6 +279,25 @@ def _matter_key_proxy_enabled(from_file: bool) -> bool:
     return from_file
 
 
+def _parse_extra_certs(value: object) -> tuple[ExtraCertificateConfig, ...]:
+    if value is None:
+        return ()
+    if not isinstance(value, list):
+        raise ValueError("tls.extra_certs must be a list of {cert_file, key_file} tables")
+    extra_certs: list[ExtraCertificateConfig] = []
+    for index, entry in enumerate(value):
+        field_name = f"tls.extra_certs[{index}]"
+        if not isinstance(entry, dict):
+            raise ValueError(f"{field_name} must be a table with cert_file and key_file")
+        extra_certs.append(
+            ExtraCertificateConfig(
+                cert_file=_require_non_empty(entry.get("cert_file"), f"{field_name}.cert_file"),
+                key_file=_require_non_empty(entry.get("key_file"), f"{field_name}.key_file"),
+            )
+        )
+    return tuple(extra_certs)
+
+
 def load_config(path: str | Path) -> AppConfig:
     config_path = Path(path).resolve()
     parsed = tomllib.loads(config_path.read_text(encoding="utf-8"))
@@ -366,6 +396,7 @@ def load_config(path: str | Path) -> AppConfig:
             acme_eab_hmac_key_file=str(tls.get("acme_eab_hmac_key_file", "")).strip(),
             cert_file=str(tls.get("cert_file", "")).strip(),
             key_file=str(tls.get("key_file", "")).strip(),
+            extra_certs=_parse_extra_certs(tls.get("extra_certs")),
         ),
         matter=MatterConfig(key_proxy=_matter_key_proxy_enabled(_as_bool(matter.get("key_proxy"), False))),
         admin=AdminConfig(
@@ -443,7 +474,17 @@ def load_config(path: str | Path) -> AppConfig:
             "network.listener_mode='external_tls' requires tls.mode='provided' "
             "(the proxy terminates TLS; the server does not issue certificates)"
         )
+    if config.tls.extra_certs and config.network.listener_mode != "local_tls":
+        raise ValueError(
+            "tls.extra_certs needs network.listener_mode='local_tls' "
+            "(in external_tls the proxy presents the certificates)"
+        )
     return config
+
+
+def _resolve_config_path(config_root: Path, value: str) -> Path:
+    path = Path(value)
+    return path if path.is_absolute() else (config_root / path).resolve()
 
 
 def resolve_paths(config_file: str | Path, config: AppConfig) -> AppPaths:
@@ -464,6 +505,10 @@ def resolve_paths(config_file: str | Path, config: AppConfig) -> AppPaths:
         cert_file = (config_root / cert_file).resolve()
     if not key_file.is_absolute():
         key_file = (config_root / key_file).resolve()
+    extra_cert_files = tuple(
+        (_resolve_config_path(config_root, extra.cert_file), _resolve_config_path(config_root, extra.key_file))
+        for extra in config.tls.extra_certs
+    )
 
     cloudflare_token_file = Path(config.tls.cloudflare_token_file or state_dir / "cloudflare_token")
     if not cloudflare_token_file.is_absolute():
@@ -494,4 +539,5 @@ def resolve_paths(config_file: str | Path, config: AppConfig) -> AppPaths:
         acme_eab_hmac_key_file=acme_eab_hmac_key_file,
         cert_file=cert_file,
         key_file=key_file,
+        extra_cert_files=extra_cert_files,
     )

@@ -92,10 +92,13 @@ class MqttTlsProxy:
         tls_enabled: bool = True,
         on_onboarding_credentials_learned: Callable[[], None] | None = None,
         on_device_firmware_reported: Callable[[str, str], None] | None = None,
+        tls_context_hook: Callable[[ssl.SSLContext], None] | None = None,
     ) -> None:
         self.cert_file = cert_file
         self.key_file = key_file
         self.tls_enabled = tls_enabled
+        # Called with every TLS context this proxy builds (extra certificates by SNI).
+        self.tls_context_hook = tls_context_hook
         self.listen_host = listen_host
         self.listen_port = listen_port
         self.backend_host = backend_host
@@ -1096,6 +1099,8 @@ class MqttTlsProxy:
         tls_ctx.load_cert_chain(str(cert_file), str(key_file))
         tls_ctx.check_hostname = False
         tls_ctx.verify_mode = ssl.CERT_NONE
+        if self.tls_context_hook is not None:
+            self.tls_context_hook(tls_ctx)
         return tls_ctx
 
     def _accept_client_connection(
