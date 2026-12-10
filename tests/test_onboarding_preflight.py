@@ -125,6 +125,46 @@ def test_camera_response_probe_rejects_wrong_service_without_logging_credentials
         _ACTUAL_CAMERA_RESPONSE_PROBE(label="https://vac.cc/fwapi/createca", expected_host="relay.example", expected_port=3478)
 
 
+def test_camera_response_probe_honors_allow_insecure_tls(monkeypatch):
+    from io import BytesIO
+    import ssl
+
+    captured: dict = {}
+
+    def fake_urlopen(req, context=None, timeout=None):
+        captured["context"] = context
+        return BytesIO(b'{"code":200,"data":{"url":"turn:relay.example:3478"}}')
+
+    monkeypatch.setattr(onboarding_shared.request, "urlopen", fake_urlopen)
+
+    _ACTUAL_CAMERA_RESPONSE_PROBE(
+        label="https://vac.cc/fwapi/createca", expected_host="relay.example",
+        expected_port=3478, allow_insecure_tls=True,
+    )
+    assert captured["context"].verify_mode == ssl.CERT_NONE
+
+    _ACTUAL_CAMERA_RESPONSE_PROBE(
+        label="https://vac.cc/fwapi/createca", expected_host="relay.example",
+        expected_port=3478,
+    )
+    assert captured["context"].verify_mode == ssl.CERT_REQUIRED
+
+
+def test_camera_preflight_threads_allow_insecure_tls_into_probes(monkeypatch):
+    tls_calls: list = []
+    response_calls: list = []
+    monkeypatch.setattr(onboarding_shared, "_probe_tls_endpoint", lambda **kw: tls_calls.append(kw))
+    monkeypatch.setattr(onboarding_shared, "_probe_camera_response", lambda **kw: response_calls.append(kw))
+
+    onboarding_shared.perform_camera_preflight(
+        api=_FakeApi(_camera_status()), output=StringIO(), stack_server="vac.cc:556/",
+        country_domain="api-vac.cc/", model="", allow_insecure_tls=True,
+    )
+
+    assert [call["allow_insecure_tls"] for call in tls_calls] == [True, True]
+    assert [call["allow_insecure_tls"] for call in response_calls] == [True, True]
+
+
 class _FakeApi:
     def __init__(self, status_payload: dict) -> None:
         self.status_payload = status_payload
