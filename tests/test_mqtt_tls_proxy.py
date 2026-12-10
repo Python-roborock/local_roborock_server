@@ -553,6 +553,147 @@ def test_authorize_connect_accepts_unknown_device_credentials_only_for_matching_
     assert rejected_candidate is None
 
 
+def test_authorize_connect_learns_reonboarding_credentials_when_stale_duplicate_shares_did(tmp_path) -> None:
+    # Issue #222: blind onboarding records a device under a placeholder duid
+    # (duid == did) with learned MQTT credentials, then a cloud import adds a
+    # second record sharing the same did. Re-onboarding that vacuum must
+    # re-learn its credentials instead of rejecting every CONNECT with
+    # invalid_mqtt_credentials forever.
+    cloud_snapshot_path = tmp_path / "cloud_snapshot.json"
+    _seed_cloud_snapshot(cloud_snapshot_path)
+    key_state_path = tmp_path / "device_key_state.json"
+    _seed_key_state(key_state_path, did="1103821560705")
+    runtime_credentials_path = tmp_path / "runtime_credentials.json"
+    _write_json(
+        runtime_credentials_path,
+        {
+            "schema_version": 2,
+            "devices": [
+                {
+                    "did": "1103821560705",
+                    "duid": "1103821560705",
+                    "name": "",
+                    "model": "roborock.vacuum.a87",
+                    "product_id": "",
+                    "localkey": "blind-local-key",
+                    "local_key_source": "server_assigned",
+                    "device_mqtt_usr": "old-mqtt-user",
+                    "device_mqtt_pass": "old-mqtt-pass",
+                    "updated_at": "2026-04-17T16:00:00+00:00",
+                    "last_nc_at": "2026-04-17T16:00:00+00:00",
+                    "last_mqtt_seen_at": "2026-04-17T16:05:00+00:00",
+                },
+                {
+                    "did": "1103821560705",
+                    "duid": "6HL2zfniaoYYV01CkVuhkO",
+                    "name": "Roborock Qrevo MaxV 2",
+                    "model": "roborock.vacuum.a87",
+                    "product_id": "5gUei3OIJIXVD3eD85Balg",
+                    "localkey": "cloud-local-key",
+                    "local_key_source": "inventory_cloud",
+                    "device_mqtt_usr": "",
+                    "device_mqtt_pass": "",
+                    "updated_at": "2026-04-17T17:00:00+00:00",
+                    "last_nc_at": "",
+                    "last_mqtt_seen_at": "",
+                },
+            ],
+        },
+    )
+    runtime_credentials = RuntimeCredentialsStore(runtime_credentials_path)
+    runtime_state = RuntimeState(
+        log_dir=tmp_path,
+        key_state_file=key_state_path,
+        runtime_credentials=runtime_credentials,
+    )
+    runtime_state.upsert_vacuum(
+        "6HL2zfniaoYYV01CkVuhkO",
+        name="Roborock Qrevo MaxV 2",
+        id_kind="duid",
+    )
+    runtime_state.start_onboarding_session(
+        target_duid="6HL2zfniaoYYV01CkVuhkO",
+        target_name="Roborock Qrevo MaxV 2",
+    )
+    event_time = datetime.now(timezone.utc).isoformat()
+    for route_name, path_name in (("region", "/region"), ("nc_prepare", "/nc")):
+        runtime_state.record_http_event(
+            event_time=event_time,
+            route_name=route_name,
+            clean_path=path_name,
+            raw_path=path_name,
+            method="GET",
+            host="api-roborock.example.com",
+            remote="192.168.8.10:54321",
+            did="1103821560705",
+        )
+    proxy = MqttTlsProxy(
+        cert_file=tmp_path / "fullchain.pem",
+        key_file=tmp_path / "privkey.pem",
+        listen_host="127.0.0.1",
+        listen_port=8883,
+        backend_host="127.0.0.1",
+        backend_port=1883,
+        localkey="test-local-key",
+        logger=logging.getLogger("test.mqtt_tls_proxy"),
+        decoded_jsonl=tmp_path / "decoded.jsonl",
+        cloud_snapshot_path=cloud_snapshot_path,
+        runtime_state=runtime_state,
+        runtime_credentials=runtime_credentials,
+    )
+
+    packet = _build_connect_packet(
+        client_id="a012391cb5f8bc97",
+        username="new-mqtt-user",
+        password="new-mqtt-pass",
+    )
+    authorized, reason, info, candidate = proxy._authorize_connect_packet_for_client(
+        packet,
+        client_ip="192.168.8.10",
+    )
+
+    assert authorized is True, f"expected an onboarding candidate, got rejection: {reason}"
+    assert reason == "device_mqtt_onboarding_pending"
+    assert candidate is not None
+    assert candidate["did"] == "1103821560705"
+    assert candidate["duid"] == "6HL2zfniaoYYV01CkVuhkO"
+    assert candidate["replace_credentials"] is True
+
+    # The provisional grant is confirmed when the vacuum publishes on its own topic.
+    proxy._set_pending_onboarding_auth("1", candidate)
+    proxy._register_conn_endpoints("1", _FakeSourceSocket(), _FakeBackendSocket())
+    proxy._trace_packet(
+        "1",
+        "c2b",
+        _build_publish_packet(topic="rr/d/i/1103821560705/new-mqtt-user"),
+    )
+
+    devices = [
+        device
+        for device in runtime_credentials.devices()
+        if device.get("did") == "1103821560705"
+    ]
+    assert len(devices) == 1
+    persisted = devices[0]
+    assert persisted["duid"] == "6HL2zfniaoYYV01CkVuhkO"
+    assert persisted["device_mqtt_usr"] == "new-mqtt-user"
+    assert persisted["device_mqtt_pass"] == "new-mqtt-pass"
+
+    # The vacuum reconnects with the freshly learned credentials and is
+    # authorized directly afterwards.
+    reconnect_packet = _build_connect_packet(
+        client_id="a012391cb5f8bc97",
+        username="new-mqtt-user",
+        password="new-mqtt-pass",
+    )
+    authorized_again, reason_again, _info, _candidate = proxy._authorize_connect_packet_for_client(
+        reconnect_packet,
+        client_ip="192.168.8.10",
+    )
+    assert authorized_again is True
+    assert reason_again == "device_mqtt_user"
+
+
 def test_authorize_connect_rejects_onboarding_candidate_when_new_connections_disabled(tmp_path) -> None:
     cloud_snapshot_path = tmp_path / "cloud_snapshot.json"
     _seed_cloud_snapshot(cloud_snapshot_path)

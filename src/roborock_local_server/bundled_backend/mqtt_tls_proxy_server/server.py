@@ -121,7 +121,7 @@ class MqttTlsProxy:
         self._lock = threading.Lock()
         self._conn_protocol_levels: dict[str, int] = {}
         self._conn_endpoints: dict[str, tuple[socket.socket, socket.socket]] = {}
-        self._pending_onboarding_auth: dict[str, dict[str, str]] = {}
+        self._pending_onboarding_auth: dict[str, dict[str, Any]] = {}
         self._conn_device_topics: dict[str, str] = {}
         self._trace_queue: queue.Queue[tuple[str, str, bytes] | None] = queue.Queue()
         self._trace_thread: threading.Thread | None = None
@@ -159,16 +159,16 @@ class MqttTlsProxy:
         for endpoint in endpoints:
             _shutdown_endpoint(endpoint)
 
-    def _set_pending_onboarding_auth(self, conn_id: str, candidate: dict[str, str]) -> None:
+    def _set_pending_onboarding_auth(self, conn_id: str, candidate: dict[str, Any]) -> None:
         with self._lock:
             self._pending_onboarding_auth[conn_id] = dict(candidate)
 
-    def _get_pending_onboarding_auth(self, conn_id: str) -> dict[str, str] | None:
+    def _get_pending_onboarding_auth(self, conn_id: str) -> dict[str, Any] | None:
         with self._lock:
             candidate = self._pending_onboarding_auth.get(conn_id)
             return dict(candidate) if candidate is not None else None
 
-    def _pop_pending_onboarding_auth(self, conn_id: str) -> dict[str, str] | None:
+    def _pop_pending_onboarding_auth(self, conn_id: str) -> dict[str, Any] | None:
         with self._lock:
             candidate = self._pending_onboarding_auth.pop(conn_id, None)
             return dict(candidate) if candidate is not None else None
@@ -379,7 +379,7 @@ class MqttTlsProxy:
         client_ip: str,
         username: str,
         password: str,
-    ) -> dict[str, str] | None:
+    ) -> dict[str, Any] | None:
         if self.runtime_state is None or self.runtime_credentials is None:
             return None
         candidate = self.runtime_state.onboarding_device_mqtt_candidate(client_ip=client_ip)
@@ -393,8 +393,12 @@ class MqttTlsProxy:
             return None
         existing_username = str(device.get("device_mqtt_usr") or "").strip()
         existing_password = str(device.get("device_mqtt_pass") or "").strip()
-        if existing_username or existing_password:
-            return None
+        # The stored credentials may be stale (issue #222: a blind-onboarding
+        # record shares the did with a later cloud import). The session gate
+        # above already proved this client is the onboarding target, so allow
+        # re-learning and only replace the stored pair once the device itself
+        # confirms them on its own topic.
+        replace_credentials = bool(existing_username or existing_password)
         return {
             "did": str(device.get("did") or "").strip(),
             "duid": str(device.get("duid") or "").strip(),
@@ -402,6 +406,7 @@ class MqttTlsProxy:
             "username": username.strip(),
             "password": password.strip(),
             "client_ip": client_ip.strip(),
+            "replace_credentials": replace_credentials,
         }
 
     def _confirm_pending_onboarding_auth(self, conn_id: str, *, direction: str, topic: str) -> bool:
@@ -426,6 +431,7 @@ class MqttTlsProxy:
             duid=candidate.get("duid", ""),
             username=candidate["username"],
             password=candidate["password"],
+            allow_replace=bool(candidate.get("replace_credentials")),
         )
         self._pop_pending_onboarding_auth(conn_id)
         if learned is None:
