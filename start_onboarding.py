@@ -321,15 +321,16 @@ class RemoteOnboardingApi:
         self.admin_password = admin_password
         self.timeout_seconds = timeout_seconds
         self._ssl_context = ssl_context
-        self._opener = opener or request.build_opener(request.HTTPCookieProcessor())
+        if opener is not None:
+            self._opener = opener
+        else:
+            handlers = [request.HTTPCookieProcessor()]
+            if ssl_context is not None:
+                handlers.append(request.HTTPSHandler(context=ssl_context))
+            self._opener = request.build_opener(*handlers)
         self._logged_in = False
 
     def _open(self, req: request.Request):
-        if self._ssl_context is not None:
-            try:
-                return self._opener.open(req, timeout=self.timeout_seconds, context=self._ssl_context)
-            except TypeError:
-                pass
         return self._opener.open(req, timeout=self.timeout_seconds)
 
     def login(self) -> None:
@@ -702,7 +703,8 @@ def run_guided_onboarding(
         try:
             perform_camera_preflight(api=api, stack_server=config.stack_server,
                                      country_domain=config.country_domain,
-                                     model=str(selected.get("model") or ""), output=output)
+                                     model=str(selected.get("model") or ""), output=output,
+                                     allow_insecure_tls=config.allow_insecure_tls)
         except (RuntimeError, ValueError) as exc:
             output.write(f"Camera preflight failed: {exc}\nChoose another vacuum or quit to edit the settings.\n")
             continue

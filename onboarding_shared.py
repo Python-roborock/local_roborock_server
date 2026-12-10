@@ -106,7 +106,7 @@ def perform_onboarding_preflight(
 
 
 def perform_camera_preflight(*, api: Any, stack_server: str, country_domain: str,
-                             model: str, output: TextIO) -> None:
+                             model: str, output: TextIO, allow_insecure_tls: bool = False) -> None:
     # Defer firmware-specific checks until a device is selected. Ordinary pairing
     # may coexist with TURN configured for another robot.
     if "/" not in country_domain:
@@ -124,8 +124,8 @@ def perform_camera_preflight(*, api: Any, stack_server: str, country_domain: str
         label = f"https://{host}:{port}/iot.roborock.com/fwapi/createca"
         output.write(f"Checking camera bootstrap DNS and trusted TLS at {label}...\n")
         try:
-            _probe_tls_endpoint(host=host, port=port, allow_insecure_tls=False, label=label)
-            _probe_camera_response(label=label, expected_host=str(turn.get("host") or ""), expected_port=int(turn.get("port") or 3478))
+            _probe_tls_endpoint(host=host, port=port, allow_insecure_tls=allow_insecure_tls, label=label)
+            _probe_camera_response(label=label, expected_host=str(turn.get("host") or ""), expected_port=int(turn.get("port") or 3478), allow_insecure_tls=allow_insecure_tls)
         except RuntimeError as exc:
             raise RuntimeError(
                 f"Camera bootstrap preflight failed: {exc}. Configure DNS and a trusted certificate "
@@ -157,10 +157,12 @@ def camera_bootstrap_endpoints(*, stack_server: str, country_domain: str, model:
     return endpoints
 
 
-def _probe_camera_response(*, label: str, expected_host: str, expected_port: int) -> None:
+def _probe_camera_response(*, label: str, expected_host: str, expected_port: int,
+                           allow_insecure_tls: bool = False) -> None:
     try:
         req = request.Request(label, data=b"{}", headers={"Content-Type": "application/json"}, method="POST")
-        with request.urlopen(req, context=ssl.create_default_context(), timeout=TLS_CONNECT_TIMEOUT_SECONDS) as response:
+        context = build_ssl_context(allow_insecure_tls=allow_insecure_tls) or ssl.create_default_context()
+        with request.urlopen(req, context=context, timeout=TLS_CONNECT_TIMEOUT_SECONDS) as response:
             payload = json.loads(response.read(65536))
         expected = f"turn:{expected_host}:{expected_port}"
         parts = [payload.get(key) for key in ("data", "result")] if isinstance(payload, dict) else []

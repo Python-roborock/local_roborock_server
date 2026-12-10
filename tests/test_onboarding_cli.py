@@ -1,10 +1,18 @@
 from __future__ import annotations
 
 import argparse
+import http.server
+import os
+import ssl
+import tempfile
+import threading
 from io import StringIO
+from pathlib import Path
+from urllib import request
 
 import pytest
 
+from onboarding_shared import build_ssl_context
 from start_onboarding import (
     _IANA_TO_COUNTRY,
     ApiReachabilityError,
@@ -613,6 +621,117 @@ def test_remote_onboarding_api_uses_custom_port_base_url() -> None:
         "https://api-roborock.example.com:8443/admin/api/login",
         "https://api-roborock.example.com:8443/admin/api/onboarding/devices",
     ]
+
+
+def test_remote_onboarding_api_wires_ssl_context_into_https_handler() -> None:
+    context = build_ssl_context(allow_insecure_tls=True)
+    assert context is not None
+
+    api = RemoteOnboardingApi(
+        base_url="https://api-roborock.example.com",
+        admin_password="secret",
+        ssl_context=context,
+    )
+
+    https_handlers = [handler for handler in api._opener.handlers if isinstance(handler, request.HTTPSHandler)]
+    assert len(https_handlers) == 1
+    assert https_handlers[0]._context is context
+
+
+def test_remote_onboarding_api_without_ssl_context_keeps_default_verification() -> None:
+    api = RemoteOnboardingApi(
+        base_url="https://api-roborock.example.com",
+        admin_password="secret",
+    )
+
+    https_handlers = [handler for handler in api._opener.handlers if isinstance(handler, request.HTTPSHandler)]
+    assert len(https_handlers) == 1
+    assert https_handlers[0]._context.verify_mode == ssl.CERT_REQUIRED
+
+
+def _self_signed_https_server() -> tuple[str, callable]:
+    """Start a local HTTPS server with a self-signed certificate; returns (base_url, shutdown)."""
+    from datetime import datetime, timedelta, timezone
+
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    from cryptography.x509.oid import NameOID
+
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "localhost")])
+    now = datetime.now(timezone.utc)
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(subject)
+        .issuer_name(subject)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - timedelta(minutes=5))
+        .not_valid_after(now + timedelta(hours=1))
+        .add_extension(x509.SubjectAlternativeName([x509.DNSName("localhost")]), critical=False)
+        .sign(key, hashes.SHA256())
+    )
+
+    class _Handler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            body = b'{"code":0,"message":"Success","data":{}}'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args) -> None:
+            pass
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), _Handler)
+    cert_fd, cert_path = tempfile.mkstemp(suffix=".pem")
+    key_fd, key_path = tempfile.mkstemp(suffix=".pem")
+    try:
+        with os.fdopen(cert_fd, "wb") as handle:
+            handle.write(cert.public_bytes(serialization.Encoding.PEM))
+        with os.fdopen(key_fd, "wb") as handle:
+            handle.write(key.private_bytes(
+                serialization.Encoding.PEM,
+                serialization.PrivateFormat.TraditionalOpenSSL,
+                serialization.NoEncryption(),
+            ))
+        server_context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        server_context.load_cert_chain(certfile=cert_path, keyfile=key_path)
+    finally:
+        os.unlink(cert_path)
+        os.unlink(key_path)
+
+    server.socket = server_context.wrap_socket(server.socket, server_side=True)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base_url = f"https://localhost:{server.server_address[1]}"
+
+    def shutdown() -> None:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+    return base_url, shutdown
+
+
+def test_remote_onboarding_api_insecure_tls_accepts_self_signed_certificate() -> None:
+    base_url, shutdown = _self_signed_https_server()
+    try:
+        api = RemoteOnboardingApi(
+            base_url=base_url,
+            admin_password="secret",
+            ssl_context=build_ssl_context(allow_insecure_tls=True),
+        )
+        api.login()
+
+        strict = RemoteOnboardingApi(base_url=base_url, admin_password="secret")
+        with pytest.raises(ApiReachabilityError):
+            strict.login()
+    finally:
+        shutdown()
 
 
 class _SequenceApi:
