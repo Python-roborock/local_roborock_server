@@ -80,3 +80,12 @@ ttl = 86400
 # When true, the robot's id, its signature and its request headers are sent to Roborock, along with this server's IP.
 [matter]
 key_proxy = false
+
+# [metrics]
+# Optional Prometheus exposition on GET /metrics (disabled by default).
+# When enabled, scrapers must send Authorization: Bearer <token>.
+# A configured bearer_token_file must exist and be non-empty when the server
+# starts; its content is re-read per scrape so rotation needs no restart.
+# enabled = false
+# bearer_token = "replace-with-a-long-random-token"
+# bearer_token_file = "/run/secrets/metrics_token"

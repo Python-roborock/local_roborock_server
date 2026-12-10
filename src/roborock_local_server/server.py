@@ -23,7 +23,15 @@ from python_multipart.exceptions import MultipartParseError
 import uvicorn
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
-from .certs import CertificateManager
+from . import __version__
+from .certs import CertificateManager, certificate_expiry_unix_seconds
+from .metrics import (
+    MetricsDeviceRow,
+    MetricsSnapshot,
+    bearer_token_valid,
+    parse_authorization_bearer,
+    render_prometheus,
+)
 from .bundled_backend.shared.constants import DEFAULT_PRODUCT_SCHEMA, region_country
 from .bundled_backend.shared.data_helpers import utcnow_iso
 from .product_registry import resolve_product_metadata
@@ -364,6 +372,7 @@ class ReleaseSupervisor:
         self.config = config
         self.paths = paths
         self.enable_standalone_admin = bool(enable_standalone_admin)
+        self._validate_metrics_bearer_token()
         self._matter_limiter = matter_proxy.RateLimiter()
 
         self.root_logger = logging.getLogger("roborock_local_server")
@@ -1957,7 +1966,92 @@ class ReleaseSupervisor:
         normalized = str(path or "").rstrip("/")
         return normalized == "/admin" or normalized.startswith("/admin/")
 
+    def _read_metrics_bearer_token_file(self) -> str:
+        path = self.paths.metrics_bearer_token_file
+        if not path.exists():
+            return ""
+        return path.read_text(encoding="utf-8").strip()
+
+    def _resolve_metrics_bearer_token(self) -> str:
+        inline = str(self.config.metrics.bearer_token or "").strip()
+        if inline:
+            return inline
+        return self._read_metrics_bearer_token_file()
+
+    def _validate_metrics_bearer_token(self) -> None:
+        # A token that is missing, empty, unreadable, or newline-bearing can
+        # never match an Authorization header, so the endpoint would 401 on
+        # every scrape; fail at startup instead so the misconfiguration is
+        # obvious. The file is still re-read per scrape so rotation keeps
+        # working without a restart.
+        if not self.config.metrics.enabled:
+            return
+        try:
+            token = self._resolve_metrics_bearer_token()
+        except (OSError, UnicodeDecodeError) as exc:
+            raise ValueError(
+                f"metrics.bearer_token_file '{self.paths.metrics_bearer_token_file}' is unreadable ({exc})"
+            ) from exc
+        if not token:
+            raise ValueError(
+                f"metrics.bearer_token_file '{self.paths.metrics_bearer_token_file}' is missing or empty; "
+                "create it with a non-empty token, or set metrics.bearer_token"
+            )
+        if "\n" in token or "\r" in token:
+            raise ValueError(
+                "metrics bearer token must not contain newlines; such a token can never match an "
+                f"Authorization header — check metrics.bearer_token or '{self.paths.metrics_bearer_token_file}'"
+            )
+
+    def _build_metrics_snapshot(self) -> MetricsSnapshot:
+        self._refresh_turn_health()
+        health = self.runtime_state.health_snapshot()
+        vacuums = self._vacuums_payload()["vacuums"]
+        devices: list[MetricsDeviceRow] = []
+        for vac in vacuums:
+            onboarding = dict(vac.get("onboarding") or {})
+            devices.append(
+                MetricsDeviceRow(
+                    duid=str(vac.get("duid") or "").strip(),
+                    did=str(vac.get("did") or "").strip(),
+                    name=str(vac.get("name") or "").strip(),
+                    model=str(vac.get("model") or "").strip(),
+                    connected=bool(vac.get("connected")),
+                    public_key_ready=bool(onboarding.get("has_public_key")),
+                    last_mqtt_at=str(vac.get("last_mqtt_at") or "").strip(),
+                    last_disconnect_at=str(vac.get("last_disconnect_at") or "").strip(),
+                    last_http_at=str(vac.get("last_http_at") or "").strip(),
+                )
+            )
+        tls_expiry: float | None = None
+        if self.config.network.listener_mode == "local_tls":
+            tls_expiry = certificate_expiry_unix_seconds(self.paths.cert_file)
+        return MetricsSnapshot(
+            version=__version__,
+            services=[dict(item) for item in (health.get("services") or []) if isinstance(item, dict)],
+            active_mqtt_connections=int(health.get("active_mqtt_connections") or 0),
+            new_connections_enabled=bool(self.config.admin.new_connections_enabled),
+            protocol_auth_enabled=bool(self.config.admin.protocol_auth_enabled),
+            devices_pending_mqtt_recovery=len(self.runtime_credentials.recovery_pending_devices()),
+            tls_certificate_expiry_timestamp_seconds=tls_expiry,
+            devices=devices,
+        )
+
     def _register_protocol_routes(self, app: FastAPI) -> None:
+        if self.config.metrics.enabled:
+
+            @app.get("/metrics")
+            async def metrics_endpoint(request: Request) -> Response:
+                expected = self._resolve_metrics_bearer_token()
+                provided = parse_authorization_bearer(request.headers.get("authorization"))
+                if not bearer_token_valid(provided, expected):
+                    return Response(
+                        status_code=401,
+                        headers={"WWW-Authenticate": "Bearer"},
+                    )
+                body = render_prometheus(self._build_metrics_snapshot())
+                return Response(content=body, media_type="text/plain; version=0.0.4; charset=utf-8")
+
         @app.get("/ui/api/health")
         async def ui_health(request: Request) -> JSONResponse:
             if not self.enable_standalone_admin:
