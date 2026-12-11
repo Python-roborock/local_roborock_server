@@ -1278,6 +1278,7 @@ class ReleaseSupervisor:
             else:
                 authenticated, auth_reason = self.protocol_auth.verify_hawk(
                     path=self._normalized_path(clean_path),
+                    method=request.method,
                     query_params=query_params,
                     body_params=body_params,
                     headers=request.headers,
