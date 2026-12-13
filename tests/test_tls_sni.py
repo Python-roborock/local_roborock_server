@@ -1,6 +1,7 @@
 """Extra certificates (tls.extra_certs) served by the server name a client asks for (SNI)."""
 
 import asyncio
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import os
 from pathlib import Path
@@ -203,18 +204,53 @@ def test_extra_cert_change_is_reported_until_marked_applied(tmp_path: Path) -> N
     assert manager.ensure_certificate() is False
 
 
-def test_missing_extra_cert_fails_the_check(tmp_path: Path) -> None:
+def test_missing_extra_cert_fails_at_startup(tmp_path: Path) -> None:
     config, paths, _, _ = _setup(tmp_path)
     paths.extra_cert_files[0][1].unlink()
+    supervisor = ReleaseSupervisor(config=config, paths=paths)
     with pytest.raises(FileNotFoundError, match="Extra TLS key not found"):
-        CertificateManager(config=config, paths=paths).ensure_certificate()
+        supervisor._load_sni_certificates()
+
+
+def test_missing_extra_cert_does_not_hide_a_main_cert_change(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    config, paths, _, _ = _setup(tmp_path)
+    manager = CertificateManager(config=config, paths=paths)
+    assert manager.ensure_certificate() is False  # baseline at startup
+
+    missing = paths.extra_cert_files[0][0]
+    missing.unlink()
+    renewed = _make_pair(MAIN_NAME)
+    _replace(paths.cert_file, renewed[0])
+    _replace(paths.key_file, renewed[1])
+
+    with caplog.at_level("WARNING", logger="roborock_local_server.certs"):
+        assert manager.ensure_certificate() is True
+    assert str(missing) in caplog.text
+    manager.mark_certificate_applied()
+    assert manager.ensure_certificate() is False
+
+
+def test_missing_extra_cert_does_not_stop_acme_renewal(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    config, paths, _, _ = _setup(tmp_path)
+    config = replace(config, tls=replace(config.tls, mode="cloudflare_acme"))
+    manager = CertificateManager(config=config, paths=paths)
+    renewals: list[bool] = []
+    monkeypatch.setattr(manager, "_needs_refresh", lambda: True)
+    monkeypatch.setattr(manager, "_provision_or_renew", lambda: renewals.append(True))
+    paths.extra_cert_files[0][0].unlink()
+
+    assert manager.ensure_certificate() is True
+    assert renewals == [True]
 
 
 def test_listeners_serve_extra_cert_by_server_name_and_reload_it(tmp_path: Path) -> None:
     https_port, mqtt_port = _free_port(), _free_port()
     config, paths, main, extra = _setup(tmp_path, https_port=https_port, mqtt_tls_port=mqtt_port)
     supervisor = ReleaseSupervisor(config=config, paths=paths)
-    renewed = _make_pair(STRIPPED_NAME)
+    renewed, restored = _make_pair(STRIPPED_NAME), _make_pair(STRIPPED_NAME)
+    renewed_main = _make_pair(MAIN_NAME)
 
     async def served(port: int, server_name: str | None) -> bytes:
         return await asyncio.to_thread(_served_cert, port, server_name)
@@ -239,6 +275,23 @@ def test_listeners_serve_extra_cert_by_server_name_and_reload_it(tmp_path: Path)
                 assert await served(port, STRIPPED_NAME) == _der(renewed[0])
                 assert await served(port, MAIN_NAME) == _der(main[0])
             assert supervisor.certificate_manager.ensure_certificate() is False
+
+            # Renewing the main certificate works while an extra file is missing, and the
+            # extra certificate that is already loaded stays in use.
+            cert_file.unlink()
+            _replace(paths.cert_file, renewed_main[0])
+            _replace(paths.key_file, renewed_main[1])
+            await supervisor._check_certificate()
+            for port in (https_port, mqtt_port):
+                assert await served(port, MAIN_NAME) == _der(renewed_main[0])
+                assert await served(port, STRIPPED_NAME) == _der(renewed[0])
+            assert supervisor.certificate_manager.ensure_certificate() is False
+
+            # Once the file is back, the new extra certificate is loaded.
+            _write_pair(cert_file.parent, cert_file.stem, restored)
+            await supervisor._check_certificate()
+            for port in (https_port, mqtt_port):
+                assert await served(port, STRIPPED_NAME) == _der(restored[0])
         finally:
             supervisor._mqtt_proxy.stop()
             await supervisor._http_server.stop()

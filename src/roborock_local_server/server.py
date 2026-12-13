@@ -2345,8 +2345,12 @@ class ReleaseSupervisor:
         self.certificate_manager.mark_certificate_applied()
         if self.sni_certificates is not None:
             # Both listeners look certificates up here on every handshake.
-            self.sni_certificates.load(self.certificate_manager.extra_certificate_files)
-            self.certificate_manager.mark_extra_certificates_applied()
+            try:
+                self.sni_certificates.load(self.certificate_manager.extra_certificate_files)
+            except Exception as exc:  # noqa: BLE001
+                self.root_logger.warning("Extra TLS certificates not reloaded; keeping the loaded ones: %s", exc)
+            else:
+                self.certificate_manager.mark_extra_certificates_applied()
         self.root_logger.info("Reloaded TLS certificate for HTTPS and MQTT listeners")
 
     async def _check_certificate(self) -> None:

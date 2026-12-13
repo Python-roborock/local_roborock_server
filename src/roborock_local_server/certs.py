@@ -97,6 +97,10 @@ class SniCertificates:
         """Load every cert/key pair. If any pair fails, keep the current certificates and raise."""
         entries: list[tuple[tuple[str, ...], ssl.SSLContext]] = []
         for cert_file, key_file in pairs:
+            if not cert_file.exists():
+                raise FileNotFoundError(f"Extra TLS cert not found: {cert_file}")
+            if not key_file.exists():
+                raise FileNotFoundError(f"Extra TLS key not found: {key_file}")
             ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
             # Same security level as the listeners, so a cert they accept is accepted here.
             ctx.set_ciphers("DEFAULT:@SECLEVEL=0")
@@ -150,16 +154,25 @@ class CertificateManager:
         return self.paths.extra_cert_files
 
     def ensure_certificate(self) -> bool:
-        extra_changed = self._extra_files_changed()
+        # The main certificate comes first, and a problem with the optional extra files is
+        # only logged, so it cannot keep the main one from being renewed or reloaded.
+        main_changed = self._ensure_main_certificate()
+        try:
+            extra_changed = self._extra_files_changed()
+        except OSError as exc:
+            LOG.warning("Cannot check the extra TLS certificates: %s", exc)
+            extra_changed = False
+        return main_changed or extra_changed
+
+    def _ensure_main_certificate(self) -> bool:
         if self.config.tls.mode == "provided":
             if not self.paths.cert_file.exists():
                 raise FileNotFoundError(f"Provided TLS cert not found: {self.paths.cert_file}")
             if not self.paths.key_file.exists():
                 raise FileNotFoundError(f"Provided TLS key not found: {self.paths.key_file}")
-            provided_changed = self._provided_files_changed()
-            return provided_changed or extra_changed
+            return self._provided_files_changed()
         if not self._needs_refresh():
-            return extra_changed
+            return False
         self._provision_or_renew()
         return True
 
@@ -183,11 +196,6 @@ class CertificateManager:
         """
         if not self.paths.extra_cert_files:
             return False
-        for cert_file, key_file in self.paths.extra_cert_files:
-            if not cert_file.exists():
-                raise FileNotFoundError(f"Extra TLS cert not found: {cert_file}")
-            if not key_file.exists():
-                raise FileNotFoundError(f"Extra TLS key not found: {key_file}")
         signature = tuple(self._files_signature(cert, key) for cert, key in self.paths.extra_cert_files)
         if self._applied_extra_signature is None:
             self._applied_extra_signature = signature
