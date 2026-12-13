@@ -95,3 +95,17 @@ class AdminSessionManager:
             return None
         return SessionClaims(issued_at=issued_at, expires_at=expires_at)
 
+
+
+def restrict_runtime_file_modes() -> None:
+    """Create the server's state, credential, and trace files readable only by this user.
+
+    Mirrors the onboarding wizard's ``umask 077`` (roborock_onboard.sh) so files the
+    server writes while running -- runtime_credentials.json, protocol_auth_sessions.json,
+    device_key_state.json and the decompiled_*.jsonl traces -- stay private however the
+    process was launched.  On Windows the POSIX mode has no meaning, so it is skipped.
+    """
+    import os
+
+    if os.name != "nt":
+        os.umask(0o077)

@@ -2217,6 +2217,7 @@ class ReleaseSupervisor:
 
 
 async def run_server(*, config_file: Path, enable_standalone_admin: bool = True) -> int:
+    restrict_runtime_file_modes()
     config = load_config(config_file)
     paths = resolve_paths(config_file, config)
     supervisor = ReleaseSupervisor(
