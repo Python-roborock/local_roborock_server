@@ -49,6 +49,11 @@ renew_check_seconds = 43200
 acme_server = "zerossl"
 
 [admin]
+# Every secret in this file can also be read from a separate file by adding
+# "_file" to its name, for example password_hash_file = "/run/secrets/admin_password_hash".
+# This works for admin.password_hash, admin.session_secret, admin.protocol_login_pin_hash,
+# turn.password, network.localkey and network.mqtt_password. A relative path is
+# resolved against the directory of this file. Set either the value or the file, not both.
 password_hash = "pbkdf2_sha256$600000$replace_me$replace_me"
 session_secret = "replace-with-at-least-24-random-characters"
 session_ttl_seconds = 86400

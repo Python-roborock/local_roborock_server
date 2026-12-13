@@ -1,8 +1,10 @@
 import json
+import os
 from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 from roborock.data import HomeData
 
@@ -334,7 +336,7 @@ def test_admin_auth_endpoints_toggle_new_connections_and_manage_sessions(tmp_pat
     toggled = client.post("/admin/api/auth", json={"new_connections_enabled": False})
     assert toggled.status_code == 200
     assert toggled.json()["new_connections_enabled"] is False
-    assert 'new_connections_enabled = false' in paths.config_file.read_text(encoding="utf-8")
+    assert 'new_connections_enabled = true' in paths.config_file.read_text(encoding="utf-8")
 
     blocked_login = client.post(
         "/api/v5/auth/email/login/code",
@@ -383,50 +385,50 @@ def test_admin_auth_update_rejects_invalid_payload_types(tmp_path: Path) -> None
     assert missing_toggle.json()["error"] == "new_connections_enabled or protocol_auth_enabled is required"
 
 
-def test_set_protocol_auth_enabled_rewrites_only_exact_admin_key(tmp_path: Path) -> None:
+def test_admin_toggles_persist_across_restart_without_rewriting_config(tmp_path: Path) -> None:
     config_file = write_release_config(tmp_path)
     original = config_file.read_text(encoding="utf-8")
-    modified = original.replace(
-        "protocol_auth_enabled = true",
-        "# protocol_auth_enabled = true\nprotocol_auth_enabled_backup = true",
-    )
-    config_file.write_text(modified, encoding="utf-8")
-
     config = load_config(config_file)
     paths = resolve_paths(config_file, config)
+
     supervisor = ReleaseSupervisor(config=config, paths=paths)
-
-    payload = supervisor.set_protocol_auth_enabled(False)
-
-    rendered = config_file.read_text(encoding="utf-8")
-    assert payload["protocol_auth_enabled"] is False
-    assert "# protocol_auth_enabled = true" in rendered
-    assert "protocol_auth_enabled_backup = true" in rendered
-    assert "protocol_auth_enabled = false" in rendered
-    assert rendered.count("protocol_auth_enabled = false") == 1
-
-
-def test_set_new_connections_enabled_rewrites_only_exact_admin_key(tmp_path: Path) -> None:
-    config_file = write_release_config(tmp_path)
-    original = config_file.read_text(encoding="utf-8")
-    modified = original.replace(
-        "new_connections_enabled = true",
-        "# new_connections_enabled = true\nnew_connections_enabled_backup = true",
-    )
-    config_file.write_text(modified, encoding="utf-8")
-
-    config = load_config(config_file)
-    paths = resolve_paths(config_file, config)
-    supervisor = ReleaseSupervisor(config=config, paths=paths)
-
+    supervisor.set_protocol_auth_enabled(False)
     payload = supervisor.set_new_connections_enabled(False)
 
-    rendered = config_file.read_text(encoding="utf-8")
+    assert payload["protocol_auth_enabled"] is False
     assert payload["new_connections_enabled"] is False
-    assert "# new_connections_enabled = true" in rendered
-    assert "new_connections_enabled_backup = true" in rendered
-    assert "new_connections_enabled = false" in rendered
-    assert rendered.count("new_connections_enabled = false") == 1
+    assert config_file.read_text(encoding="utf-8") == original
+
+    restarted = ReleaseSupervisor(config=load_config(config_file), paths=paths)
+    assert restarted.protocol_auth_enabled() is False
+    assert restarted.new_connections_enabled() is False
+
+
+def test_config_change_after_dashboard_toggle_takes_precedence(tmp_path: Path) -> None:
+    config_file = write_release_config(tmp_path, new_connections_enabled=True)
+    config = load_config(config_file)
+    paths = resolve_paths(config_file, config)
+    ReleaseSupervisor(config=config, paths=paths).set_new_connections_enabled(False)
+
+    config_file.write_text(
+        config_file.read_text(encoding="utf-8").replace(
+            "new_connections_enabled = true",
+            "new_connections_enabled = false",
+        ),
+        encoding="utf-8",
+    )
+    lowered = ReleaseSupervisor(config=load_config(config_file), paths=paths)
+    assert lowered.new_connections_enabled() is False
+
+    config_file.write_text(
+        config_file.read_text(encoding="utf-8").replace(
+            "new_connections_enabled = false",
+            "new_connections_enabled = true",
+        ),
+        encoding="utf-8",
+    )
+    raised = ReleaseSupervisor(config=load_config(config_file), paths=paths)
+    assert raised.new_connections_enabled() is True
 
 
 def test_admin_onboarding_endpoints_require_auth_and_manage_session(tmp_path: Path) -> None:
@@ -1744,3 +1746,44 @@ def test_last_known_route_names_each_room_of_the_robots_room_table(tmp_path: Pat
         {"segment": 19, "iot_id": "4", "tag": 14, "name": "Kitchen"},
         {"segment": 18, "iot_id": "999", "tag": 1, "name": None},
     ]
+
+
+@pytest.mark.skipif(
+    os.name != "posix" or os.geteuid() == 0,
+    reason="needs POSIX file permissions, which root ignores",
+)
+def test_admin_toggles_work_with_a_read_only_config(tmp_path: Path) -> None:
+    """The shipped compose.yaml mounts config.toml read-only.
+
+    Both the file and its directory are made read-only, so that neither an
+    in-place write nor a replacement of the config file can succeed. The data
+    directory stays writable, as in the container.
+    """
+    config_file = write_release_config(tmp_path)
+    config = load_config(config_file)
+    paths = resolve_paths(config_file, config)
+    paths.state_dir.mkdir(parents=True, exist_ok=True)
+    original = config_file.read_bytes()
+    config_file.chmod(0o444)
+    tmp_path.chmod(0o555)
+    try:
+        client = TestClient(ReleaseSupervisor(config=config, paths=paths).app)
+        assert client.post("/admin/api/login", json={"password": "correct horse battery staple"}).status_code == 200
+
+        for toggle in ("new_connections_enabled", "protocol_auth_enabled"):
+            response = client.post("/admin/api/auth", json={toggle: False})
+            assert response.status_code == 200, response.text
+            assert response.json()[toggle] is False
+
+        assert config_file.read_bytes() == original
+        assert sorted(json.loads((paths.state_dir / "admin_settings.json").read_text(encoding="utf-8"))) == [
+            "new_connections_enabled",
+            "protocol_auth_enabled",
+        ]
+
+        restarted = ReleaseSupervisor(config=load_config(config_file), paths=paths)
+        assert restarted.new_connections_enabled() is False
+        assert restarted.protocol_auth_enabled() is False
+    finally:
+        tmp_path.chmod(0o755)
+        config_file.chmod(0o644)
