@@ -486,6 +486,7 @@ class ReleaseSupervisor:
             mqtt_jsonl=self.paths.mqtt_jsonl_path,
             loggers=self.loggers,
             key_state_file=self.paths.device_key_state_path,
+            b01_devices_file=self.paths.state_dir / "b01_devices.json",
             bootstrap_encryption_enabled=True,
             runtime_state=self.runtime_state,
             runtime_credentials=self.runtime_credentials,
