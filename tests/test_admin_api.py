@@ -1,3 +1,4 @@
+import base64
 import json
 from dataclasses import replace
 from datetime import datetime, timedelta
@@ -289,6 +290,7 @@ def test_admin_login_and_status_flow(tmp_path: Path) -> None:
     assert "Protocol Sync Secret" in dashboard_page.text
 
     assert "Num query samples" in dashboard_page.text
+    assert "Num header samples" in dashboard_page.text
     assert "Public Key determined" in dashboard_page.text
     assert "Mqtt connected" in dashboard_page.text
     assert "Buy Me a Coffee" in dashboard_page.text
@@ -1744,3 +1746,122 @@ def test_last_known_route_names_each_room_of_the_robots_room_table(tmp_path: Pat
         {"segment": 19, "iot_id": "4", "tag": 14, "name": "Kitchen"},
         {"segment": 18, "iot_id": "999", "tag": 1, "name": None},
     ]
+
+
+def test_admin_onboarding_exposes_v2_header_sample_progress(tmp_path: Path) -> None:
+    config_file = write_release_config(tmp_path)
+    config = load_config(config_file)
+    paths = resolve_paths(config_file, config)
+    paths.inventory_path.parent.mkdir(parents=True, exist_ok=True)
+    paths.inventory_path.write_text(
+        json.dumps(
+            {
+                "devices": [
+                    {
+                        "duid": "cloud-a298",
+                        "did": "1103821560705",
+                        "name": "QX Revo Ultra 2",
+                        "model": "roborock.vacuum.a298",
+                        "product_id": "product-a298",
+                    }
+                ]
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    paths.runtime_credentials_path.parent.mkdir(parents=True, exist_ok=True)
+    paths.runtime_credentials_path.write_text(
+        json.dumps(
+            {
+                "schema_version": 2,
+                "devices": [
+                    {
+                        "did": "1103821560705",
+                        "duid": "cloud-a298",
+                        "name": "QX Revo Ultra 2",
+                        "model": "roborock.vacuum.a298",
+                        "product_id": "product-a298",
+                        "localkey": "local-key-a298",
+                    }
+                ],
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    paths.device_key_state_path.parent.mkdir(parents=True, exist_ok=True)
+    paths.device_key_state_path.write_text(
+        json.dumps(
+            {
+                "devices": {
+                    "1103821560705": {
+                        "pid": "roborock.vacuum.a298",
+                        "samples": [],
+                        "header_samples": [
+                            {
+                                "method": "GET",
+                                "path": "/.roborock.com/region",
+                                "query": "did=1103821560705&token=abc",
+                                "nonce": "nonce-1",
+                                "ts": "1700000000",
+                                "signature_b64": base64.b64encode(b"S" * 512).decode("ascii"),
+                                "version": "v2",
+                            }
+                        ],
+                    }
+                }
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    supervisor = ReleaseSupervisor(config=config, paths=paths)
+    supervisor.refresh_inventory_state()
+    client = TestClient(supervisor.app)
+
+    assert client.post("/admin/api/login", json={"password": "correct horse battery staple"}).status_code == 200
+
+    devices_payload = client.get("/admin/api/onboarding/devices").json()
+    key_state = devices_payload["devices"][0]["onboarding"]["key_state"]
+    assert key_state["query_samples"] == 0
+    assert key_state["header_samples"] == 1
+
+    started = client.post("/admin/api/onboarding/sessions", json={"duid": "cloud-a298"})
+    assert started.status_code == 200
+    session_payload = started.json()
+    assert session_payload["query_samples"] == 0
+    assert session_payload["header_samples"] == 1
+    assert session_payload["public_key_state"] == "collecting"
+    assert session_payload["status"] == "in_progress"
+    public_key_step = next(step for step in session_payload["steps"] if step["key"] == "public_key")
+    assert public_key_step["detail"] == "(1 sample)"
+
+    # Verify need_reconnect_for_public_key guidance uses per-pool max(query, header) < 2.
+    from shared.runtime_state import REQUIRED_ONBOARDING_STEPS
+
+    vac = {
+        "duid": "cloud-a298",
+        "did": "1103821560705",
+        "onboarding_steps": {step: "2026-01-01T00:00:00+00:00" for step in REQUIRED_ONBOARDING_STEPS},
+    }
+    snap_header_only = supervisor.runtime_state._to_snapshot_locked(
+        vac,
+        key_dids=set(),
+        key_models={},
+        key_details={"1103821560705": {"query_samples": 0, "header_samples": 1, "max_signature_len": 512}},
+    )
+    assert snap_header_only["onboarding"]["status"] == "need_reconnect_for_public_key"
+    assert snap_header_only["onboarding"]["guidance"].endswith("Captured header signatures: 1/2.")
+
+    snap_mixed_pools = supervisor.runtime_state._to_snapshot_locked(
+        vac,
+        key_dids=set(),
+        key_models={},
+        key_details={"1103821560705": {"query_samples": 1, "header_samples": 1, "max_signature_len": 512}},
+    )
+    assert snap_mixed_pools["onboarding"]["status"] == "need_reconnect_for_public_key"
+    assert snap_mixed_pools["onboarding"]["guidance"].endswith(
+        "Captured query signatures: 1/2, header signatures: 1/2."
+    )
