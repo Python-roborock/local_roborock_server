@@ -30,7 +30,7 @@ from Crypto.Cipher import AES, PKCS1_v1_5
 from Crypto.PublicKey import RSA
 from Crypto.Util.Padding import pad
 
-from onboarding_shared import build_ssl_context, gateway_mac, normalize_camera_domain, perform_camera_preflight, perform_onboarding_preflight, ssid_pre_key
+from onboarding_shared import build_ssl_context, gateway_mac, normalize_camera_domain, perform_camera_preflight, perform_onboarding_preflight, signature_sample_count, ssid_pre_key
 
 
 CFGWIFI_HOST = "192.168.8.1"
@@ -257,10 +257,6 @@ def _format_bool_label(value: bool, true_label: str, false_label: str) -> str:
     return true_label if value else false_label
 
 
-def _signature_sample_count(payload: dict[str, Any]) -> int:
-    return int(payload.get("query_samples") or 0) + int(payload.get("header_samples") or 0)
-
-
 def format_device_label(device: dict[str, Any], *, disambiguator: str = "") -> str:
     onboarding = dict(device.get("onboarding") or {})
     key_state = dict(onboarding.get("key_state") or {})
@@ -288,7 +284,7 @@ def format_device_label(device: dict[str, Any], *, disambiguator: str = "") -> s
 def _print_status_summary(status: dict[str, Any], output: TextIO) -> None:
     target = dict(status.get("target") or {})
     name = str(target.get("name") or target.get("duid") or target.get("did") or "Unknown vacuum")
-    samples = _signature_sample_count(status)
+    samples = signature_sample_count(status)
     output.write(
         f"Status for {name}: samples={samples}, "
         f"public_key={bool(status.get('has_public_key'))}, "
@@ -682,7 +678,7 @@ def poll_session_until_progress(
             )
             sleep_fn(poll_interval_seconds)
             continue
-        if _signature_sample_count(latest) > baseline_samples and not baseline_has_public_key:
+        if signature_sample_count(latest) > baseline_samples and not baseline_has_public_key:
             return "sample_increased", latest
         if time.monotonic() >= deadline:
             return "timeout", latest
@@ -744,7 +740,7 @@ def run_guided_onboarding(
         try:
             while True:
                 status = api.get_session(session_id=session_id)
-                baseline_samples = _signature_sample_count(status)
+                baseline_samples = signature_sample_count(status)
                 baseline_has_public_key = bool(status.get("has_public_key"))
                 output.write(
                     "\nReset the vacuum Wi-Fi, connect this machine to the vacuum Wi-Fi, "

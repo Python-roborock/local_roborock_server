@@ -266,3 +266,11 @@ def normalize_camera_domain(raw_value: str) -> str:
     result = f"{candidate}/"
     _camera_input("country_domain", result)
     return result
+
+
+def signature_sample_count(payload: dict[str, Any]) -> int:
+    """Return usable signature sample count matching server key-recovery pool selection."""
+    header_samples = int(payload.get("header_samples") or 0)
+    if header_samples > 0:
+        return header_samples
+    return int(payload.get("query_samples") or 0)

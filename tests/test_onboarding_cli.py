@@ -808,3 +808,9 @@ def test_cli_detects_progress_and_labels_v2_header_samples() -> None:
     )
     assert result == "sample_increased"
     assert status["header_samples"] == 2
+
+    from onboarding_shared import signature_sample_count
+
+    assert signature_sample_count({"query_samples": 2, "header_samples": 0}) == 2
+    assert signature_sample_count({"query_samples": 1, "header_samples": 1}) == 1
+    assert signature_sample_count({"query_samples": 0, "header_samples": 2}) == 2

@@ -1807,7 +1807,27 @@ def test_admin_onboarding_exposes_v2_header_sample_progress(tmp_path: Path) -> N
                                 "ts": "1700000000",
                                 "signature_b64": base64.b64encode(b"S" * 512).decode("ascii"),
                                 "version": "v2",
-                            }
+                            },
+                            # Duplicate identical v2 /region sample — should be deduplicated.
+                            {
+                                "method": "GET",
+                                "path": "/.roborock.com/region",
+                                "query": "did=1103821560705&token=abc",
+                                "nonce": "nonce-1",
+                                "ts": "1700000000",
+                                "signature_b64": base64.b64encode(b"S" * 512).decode("ascii"),
+                                "version": "v2",
+                            },
+                            # Signed /nc header — not usable by v2 /region key recovery, must not be counted.
+                            {
+                                "method": "GET",
+                                "path": "/nc",
+                                "query": "did=1103821560705&token=abc",
+                                "nonce": "nonce-2",
+                                "ts": "1700000001",
+                                "signature_b64": base64.b64encode(b"N" * 512).decode("ascii"),
+                                "version": "v2",
+                            },
                         ],
                     }
                 }
@@ -1862,6 +1882,4 @@ def test_admin_onboarding_exposes_v2_header_sample_progress(tmp_path: Path) -> N
         key_details={"1103821560705": {"query_samples": 1, "header_samples": 1, "max_signature_len": 512}},
     )
     assert snap_mixed_pools["onboarding"]["status"] == "need_reconnect_for_public_key"
-    assert snap_mixed_pools["onboarding"]["guidance"].endswith(
-        "Captured query signatures: 1/2, header signatures: 1/2."
-    )
+    assert snap_mixed_pools["onboarding"]["guidance"].endswith("Captured header signatures: 1/2.")
