@@ -320,7 +320,6 @@ class RemoteOnboardingApi:
         self.base_url = base_url.rstrip("/")
         self.admin_password = admin_password
         self.timeout_seconds = timeout_seconds
-        self._ssl_context = ssl_context
         if opener is not None:
             self._opener = opener
         else:
@@ -703,8 +702,7 @@ def run_guided_onboarding(
         try:
             perform_camera_preflight(api=api, stack_server=config.stack_server,
                                      country_domain=config.country_domain,
-                                     model=str(selected.get("model") or ""), output=output,
-                                     allow_insecure_tls=config.allow_insecure_tls)
+                                     model=str(selected.get("model") or ""), output=output)
         except (RuntimeError, ValueError) as exc:
             output.write(f"Camera preflight failed: {exc}\nChoose another vacuum or quit to edit the settings.\n")
             continue

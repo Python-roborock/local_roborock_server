@@ -6,8 +6,10 @@ import os
 import ssl
 import tempfile
 import threading
+from dataclasses import replace
 from io import StringIO
 from pathlib import Path
+from typing import Callable
 from urllib import request
 
 import pytest
@@ -649,7 +651,7 @@ def test_remote_onboarding_api_without_ssl_context_keeps_default_verification() 
     assert https_handlers[0]._context.verify_mode == ssl.CERT_REQUIRED
 
 
-def _self_signed_https_server() -> tuple[str, callable]:
+def _self_signed_https_server() -> tuple[str, Callable[[], None]]:
     """Start a local HTTPS server with a self-signed certificate; returns (base_url, shutdown)."""
     from datetime import datetime, timedelta, timezone
 
@@ -732,6 +734,50 @@ def test_remote_onboarding_api_insecure_tls_accepts_self_signed_certificate() ->
             strict.login()
     finally:
         shutdown()
+
+
+def test_run_guided_onboarding_keeps_camera_preflight_strict(
+    monkeypatch: pytest.MonkeyPatch, config: GuidedOnboardingConfig
+) -> None:
+    """--allow-insecure-tls must never reach the camera bootstrap checks.
+
+    The vacuum validates the fwapi/createca certificate itself and cannot be told
+    to skip validation, so docs/camera.md requires the camera checks to always
+    verify certificates even when the admin connection may skip verification.
+    """
+    insecure = replace(config, allow_insecure_tls=True)
+    api = FakeApi(
+        devices=[
+            {
+                "duid": "cloud-q7-a",
+                "name": "Q7 Upstairs",
+                "connected": False,
+                "onboarding": {"has_public_key": False, "key_state": {"query_samples": 0}},
+            }
+        ],
+        baseline_statuses=[
+            {"session_id": "sess-1", "query_samples": 0, "has_public_key": False, "connected": False},
+        ],
+    )
+    captured: dict = {}
+    monkeypatch.setattr(
+        "start_onboarding.perform_camera_preflight",
+        lambda **kwargs: captured.update(kwargs),
+    )
+    answers = iter(["1", "quit"])
+    monkeypatch.setattr("builtins.input", lambda prompt="": next(answers))
+
+    result = run_guided_onboarding(
+        config=insecure,
+        api=api,
+        send_onboarding=lambda *args, **kwargs: True,
+        output=StringIO(),
+        sleep_fn=lambda _seconds: None,
+    )
+
+    assert result == 0
+    assert captured, "camera preflight should have run"
+    assert captured.get("allow_insecure_tls", False) is False
 
 
 class _SequenceApi:
