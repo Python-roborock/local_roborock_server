@@ -24,14 +24,22 @@ from python_multipart.exceptions import MultipartParseError
 import uvicorn
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
-from .certs import CertificateManager
+from . import __version__
+from .certs import CertificateManager, certificate_expiry_unix_seconds
+from .metrics import (
+    MetricsDeviceRow,
+    MetricsSnapshot,
+    bearer_token_valid,
+    parse_authorization_bearer,
+    render_prometheus,
+)
 from .bundled_backend.shared.constants import DEFAULT_PRODUCT_SCHEMA, region_country
 from .bundled_backend.shared.data_helpers import utcnow_iso
 from .product_registry import resolve_product_metadata
 from .bundled_backend.shared.runtime_state import ONBOARDING_STEP_LABELS, REQUIRED_ONBOARDING_STEPS
 from .cloud import CloudImportManager
 from . import firmware_versions
-from .config import AppConfig, AppPaths, load_config, resolve_paths
+from .config import METRICS_BEARER_TOKEN_MIN_LENGTH, AppConfig, AppPaths, load_config, resolve_paths
 from .log_retention import configure_jsonl_logging
 from .ota_dry_run import OtaDryRun
 from .ota_install import OtaInstaller
@@ -168,10 +176,13 @@ def _request_value(
     return ""
 
 
+_REDACTED_LOG_HEADERS = frozenset({PROTOCOL_AUTH_SYNC_SECRET_HEADER, "authorization"})
+
+
 def _headers_for_log(headers: dict[str, str]) -> dict[str, str]:
     normalized = dict(headers)
     for key in list(normalized):
-        if str(key).strip().lower() == PROTOCOL_AUTH_SYNC_SECRET_HEADER:
+        if str(key).strip().lower() in _REDACTED_LOG_HEADERS:
             normalized[key] = "<redacted>"
     return normalized
 
@@ -368,6 +379,8 @@ class ReleaseSupervisor:
         self.config = config
         self.paths = paths
         self.enable_standalone_admin = bool(enable_standalone_admin)
+        self._validate_metrics_bearer_token()
+        self._metrics_token_problem_logged: str | None = None
         self._matter_limiter = matter_proxy.RateLimiter()
 
         self.root_logger = logging.getLogger("roborock_local_server")
@@ -2087,7 +2100,131 @@ class ReleaseSupervisor:
         normalized = str(path or "").rstrip("/")
         return normalized == "/admin" or normalized.startswith("/admin/")
 
+    def _read_metrics_bearer_token_file(self) -> str:
+        path = self.paths.metrics_bearer_token_file
+        if not path.exists():
+            return ""
+        return path.read_text(encoding="utf-8").strip()
+
+    def _resolve_metrics_bearer_token(self) -> str:
+        inline = str(self.config.metrics.bearer_token or "").strip()
+        if inline:
+            return inline
+        return self._read_metrics_bearer_token_file()
+
+    def _validate_metrics_bearer_token(self) -> None:
+        # A token that is missing, empty, unreadable, or newline-bearing can
+        # never match an Authorization header, so the endpoint would 401 on
+        # every scrape; fail at startup instead so the misconfiguration is
+        # obvious. The file is still re-read per scrape so rotation keeps
+        # working without a restart.
+        if not self.config.metrics.enabled:
+            return
+        try:
+            token = self._resolve_metrics_bearer_token()
+        except (OSError, UnicodeDecodeError) as exc:
+            raise ValueError(
+                f"metrics.bearer_token_file '{self.paths.metrics_bearer_token_file}' is unreadable ({exc})"
+            ) from exc
+        if not token:
+            raise ValueError(
+                f"metrics.bearer_token_file '{self.paths.metrics_bearer_token_file}' is missing or empty; "
+                "create it with a non-empty token, or set metrics.bearer_token"
+            )
+        if "\n" in token or "\r" in token:
+            raise ValueError(
+                "metrics bearer token must not contain newlines; such a token can never match an "
+                f"Authorization header — check metrics.bearer_token or '{self.paths.metrics_bearer_token_file}'"
+            )
+        if len(token) < METRICS_BEARER_TOKEN_MIN_LENGTH:
+            raise ValueError(
+                f"metrics bearer token must be at least {METRICS_BEARER_TOKEN_MIN_LENGTH} characters "
+                f"— check metrics.bearer_token or '{self.paths.metrics_bearer_token_file}'"
+            )
+
+    def _metrics_bearer_token_for_scrape(self) -> str:
+        """Return the token to check a scrape against, or "" to reject it.
+
+        Startup validation guarantees a usable token, but the file is re-read per
+        scrape and can break later (permissions changed, secret mount replaced).
+        Fail closed with a 401 rather than a 500, and log each distinct problem
+        once instead of on every scrape.
+        """
+        try:
+            token = self._resolve_metrics_bearer_token()
+        except (OSError, UnicodeDecodeError) as exc:
+            problem = f"is unreadable ({exc.__class__.__name__}: {exc})"
+        else:
+            if not token:
+                problem = "is missing or empty"
+            elif "\n" in token or "\r" in token:
+                problem = "contains newlines"
+            elif len(token) < METRICS_BEARER_TOKEN_MIN_LENGTH:
+                problem = f"is shorter than {METRICS_BEARER_TOKEN_MIN_LENGTH} characters"
+            else:
+                self._metrics_token_problem_logged = None
+                return token
+        if problem != self._metrics_token_problem_logged:
+            self._metrics_token_problem_logged = problem
+            self.root_logger.warning(
+                "metrics bearer token file '%s' %s; rejecting /metrics scrapes until fixed",
+                self.paths.metrics_bearer_token_file,
+                problem,
+            )
+        return ""
+
+    def _build_metrics_snapshot(self) -> MetricsSnapshot:
+        self._refresh_turn_health()
+        health = self.runtime_state.health_snapshot()
+        vacuums = self._vacuums_payload()["vacuums"]
+        devices: list[MetricsDeviceRow] = []
+        for vac in vacuums:
+            onboarding = dict(vac.get("onboarding") or {})
+            devices.append(
+                MetricsDeviceRow(
+                    duid=str(vac.get("duid") or "").strip(),
+                    did=str(vac.get("did") or "").strip(),
+                    name=str(vac.get("name") or "").strip(),
+                    model=str(vac.get("model") or "").strip(),
+                    connected=bool(vac.get("connected")),
+                    public_key_ready=bool(onboarding.get("has_public_key")),
+                    last_mqtt_at=str(vac.get("last_mqtt_at") or "").strip(),
+                    last_disconnect_at=str(vac.get("last_disconnect_at") or "").strip(),
+                    last_http_at=str(vac.get("last_http_at") or "").strip(),
+                )
+            )
+        tls_expiry: float | None = None
+        if self.config.network.listener_mode == "local_tls":
+            tls_expiry = certificate_expiry_unix_seconds(self.paths.cert_file)
+        return MetricsSnapshot(
+            version=__version__,
+            services=[dict(item) for item in (health.get("services") or []) if isinstance(item, dict)],
+            active_mqtt_connections=int(health.get("active_mqtt_connections") or 0),
+            new_connections_enabled=bool(self.config.admin.new_connections_enabled),
+            protocol_auth_enabled=bool(self.config.admin.protocol_auth_enabled),
+            devices_pending_mqtt_recovery=len(self.runtime_credentials.recovery_pending_devices()),
+            tls_certificate_expiry_timestamp_seconds=tls_expiry,
+            devices=devices,
+        )
+
     def _register_protocol_routes(self, app: FastAPI) -> None:
+        if self.config.metrics.enabled:
+
+            @app.get("/metrics")
+            async def metrics_endpoint(request: Request) -> Response:
+                expected = self._metrics_bearer_token_for_scrape()
+                provided = parse_authorization_bearer(request.headers.get("authorization"))
+                if not bearer_token_valid(provided, expected):
+                    return Response(
+                        status_code=401,
+                        headers={"WWW-Authenticate": "Bearer"},
+                    )
+                # The snapshot reads the inventory and TLS certificate from disk;
+                # keep that off the event loop that serves vacuum and app traffic.
+                snapshot = await asyncio.to_thread(self._build_metrics_snapshot)
+                body = render_prometheus(snapshot)
+                return Response(content=body, media_type="text/plain; version=0.0.4; charset=utf-8")
+
         @app.get("/ui/api/health")
         async def ui_health(request: Request) -> JSONResponse:
             if not self.enable_standalone_admin:
