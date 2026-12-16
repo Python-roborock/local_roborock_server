@@ -128,6 +128,7 @@ Cloudflare can provide DNS validation for several certificate issuers. Its use a
 | QRevo CurvX | `02.35.88` | ✅ | ❓ | ❓ | ❓ | [#64](https://github.com/Python-roborock/local_roborock_server/issues/64) |
 | QRevo Edge | `02.22.52` | ❓ | ❓ | ✅ | ❓ | [#90](https://github.com/Python-roborock/local_roborock_server/issues/90) |
 | QRevo Edge | `02.28.60` | ❓ | ❓ | ✅ | ❓ | [#198](https://github.com/Python-roborock/local_roborock_server/issues/198) |
+| Qrevo EdgeT (a197) | `02.19.42` | ❓ | ❓ | ✅ | ❓ | [#337](https://github.com/Python-roborock/local_roborock_server/issues/337) |
 | QRevo Edge 2 Set (a298) | `02.15.44` | ❓ | ❓ | ✅ | ❓ | [#84](https://github.com/Python-roborock/local_roborock_server/pull/84#issuecomment-5684924538), [#59](https://github.com/Python-roborock/local_roborock_server/issues/59#issuecomment-5848488145) |
 | Qrevo Edge 2 Pro (a226) | `02.33.88` | ✅ | ❓ | ❓ | ❓ | [#237](https://github.com/Python-roborock/local_roborock_server/issues/237) |
 | Qrevo Edge 2 Flow (a328 as reported) | `02.33.88` | ❓ | ❓ | ✅ | ❓ | [#256](https://github.com/Python-roborock/local_roborock_server/issues/256) |
