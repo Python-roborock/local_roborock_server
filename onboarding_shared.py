@@ -125,8 +125,7 @@ def perform_camera_preflight(*, api: Any, stack_server: str, country_domain: str
     endpoints = camera_bootstrap_endpoints(
         stack_server=stack_server, country_domain=country_domain, model=model, warnings=warnings,
     )
-    for warning in warnings:
-        output.write(f"WARNING: {warning}\n")
+    output.writelines(f"WARNING: {warning}\n" for warning in warnings)
     for host, port in endpoints:
         label = f"https://{host}:{port}/iot.roborock.com/fwapi/createca"
         output.write(f"Checking camera bootstrap DNS and trusted TLS at {label}...\n")
