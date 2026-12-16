@@ -13,6 +13,8 @@ from urllib import request
 
 DEFAULT_MQTT_TLS_PORT = 8881
 TLS_CONNECT_TIMEOUT_SECONDS = 8.0
+# Camera bootstrap inputs (token.r, country_domain): hostname + optional port + "/".
+CAMERA_INPUT_MAX_LENGTH = 15
 _REQUIRED_SERVICE_NAMES = ("https_server", "mqtt_tls_proxy", "mqtt_backend_broker")
 _SERVICE_PORT_RE = re.compile(r":(?P<port>\d+)\s*$")
 _MAC_RE = re.compile(r"(?:[0-9a-f]{1,2}[:-]){5}[0-9a-f]{1,2}", re.IGNORECASE)
@@ -118,8 +120,13 @@ def perform_camera_preflight(*, api: Any, stack_server: str, country_domain: str
     turn = status["turn"]
     if turn.get("mode") == "disabled":
         raise RuntimeError("Camera preflight failed: TURN is disabled. Configure provided or external mode first.")
-    # Firmware varies: Saros uses country_domain, Qrevo a87 uses token.r.
-    endpoints = camera_bootstrap_endpoints(stack_server=stack_server, country_domain=country_domain, model=model)
+    # Firmware varies: Qrevo a87 uses token.r; Saros 10R firmware uses either.
+    warnings: list[str] = []
+    endpoints = camera_bootstrap_endpoints(
+        stack_server=stack_server, country_domain=country_domain, model=model, warnings=warnings,
+    )
+    for warning in warnings:
+        output.write(f"WARNING: {warning}\n")
     for host, port in endpoints:
         label = f"https://{host}:{port}/iot.roborock.com/fwapi/createca"
         output.write(f"Checking camera bootstrap DNS and trusted TLS at {label}...\n")
@@ -142,19 +149,45 @@ def perform_camera_preflight(*, api: Any, stack_server: str, country_domain: str
         output.write("Provided TURN is running. Also enable its UDP listener and relay port mappings; TLS checks do not verify UDP media connectivity.\n")
 
 
-def camera_bootstrap_endpoints(*, stack_server: str, country_domain: str, model: str = "") -> list[tuple[str, int]]:
-    """Check the observed firmware input; unknown models conservatively need both."""
+# Saros 10R firmware differs by region: US 02.33.88 bootstraps the camera from
+# country_domain, EU 02.49.20 (#348) and the a232 on 02.52.86 (#342) from token.r.
+_CAMERA_EITHER_INPUT_MODELS = frozenset({"roborock.vacuum.a144", "roborock.vacuum.a232"})
+
+
+def camera_bootstrap_endpoints(*, stack_server: str, country_domain: str, model: str = "",
+                               warnings: list[str] | None = None) -> list[tuple[str, int]]:
+    """Check the observed firmware input; unknown models conservatively need both.
+
+    For models whose firmware may use either input, a token.r over the firmware's
+    15-character limit is reported in ``warnings`` and skipped instead of failing,
+    since firmware that bootstraps from country_domain does not use it.
+    """
     endpoints: list[tuple[str, int]] = []
     inputs = [("token.r", stack_server), ("country_domain", country_domain)]
     if model == "roborock.vacuum.a87":
         inputs = inputs[:1]
-    elif model == "roborock.vacuum.a144":
+    elif model in _CAMERA_EITHER_INPUT_MODELS and len(stack_server) > CAMERA_INPUT_MAX_LENGTH:
+        if warnings is not None:
+            warnings.append(_token_r_too_long_warning(stack_server))
         inputs = inputs[1:]
     for name, value in inputs:
         host, port = _camera_input(name, value)
         if (host, port) not in endpoints:
             endpoints.append((host, port))
     return endpoints
+
+
+def _token_r_too_long_warning(stack_server: str) -> str:
+    truncated = stack_server[:CAMERA_INPUT_MAX_LENGTH]
+    return (
+        f"token.r '{stack_server}' is {len(stack_server)} characters, over the firmware's "
+        f"{CAMERA_INPUT_MAX_LENGTH}-character camera limit (hostname, optional port and trailing '/'). "
+        "Saros 10R firmware that bootstraps the camera from token.r (a144 EU 02.49.20, "
+        f"a232 02.52.86) truncates it and requests '{truncated}iot.roborock.com', so live view "
+        "fails with -10014 'request turnserver failed'. Only country_domain was checked. "
+        "If the camera fails, re-onboard with a server whose token.r fits, for example "
+        "api-r.example.com:443 (token.r 'r.example.com/'), and use the same short camera domain."
+    )
 
 
 def _probe_camera_response(*, label: str, expected_host: str, expected_port: int) -> None:
@@ -174,9 +207,9 @@ def _probe_camera_response(*, label: str, expected_host: str, expected_port: int
 
 
 def _camera_input(name: str, value: str) -> tuple[str, int]:
-    if not value.endswith("/") or len(value) > 15:
+    if not value.endswith("/") or len(value) > CAMERA_INPUT_MAX_LENGTH:
         raise ValueError(
-            f"Camera {name} must include a trailing slash and fit in 15 characters "
+            f"Camera {name} must include a trailing slash and fit in {CAMERA_INPUT_MAX_LENGTH} characters "
             "including any port. Use a shorter hostname or port 443."
         )
     host, port = _parse_https_endpoint(f"https://{value}")

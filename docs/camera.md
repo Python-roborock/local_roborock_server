@@ -27,13 +27,23 @@ Saros 20X uses `token.r`, unlike the Saros 10R above. A Qrevo Master report says
 that putting a hostname in `country_domain` prevented onboarding; that setup used
 a short `token.r` and a normal region instead.
 
-After device selection, onboarding checks the observed input for a87 and a144.
-For an unknown model or a new vacuum whose model is not known yet, it checks
-both inputs conservatively; configure both endpoints or first identify the model.
+After device selection, onboarding checks only `token.r` for a87. For the Saros
+10R (a144) and Saros 10R Complete (a232) it checks both inputs, because a144 US
+firmware `02.33.88` uses `country_domain` while a144 EU firmware `02.49.20` and
+a232 `02.52.86` use `token.r`
+([#348](https://github.com/Python-roborock/local_roborock_server/issues/348),
+[#342](https://github.com/Python-roborock/local_roborock_server/issues/342)).
+If `token.r` is longer than the firmware's 15-character limit (hostname, optional
+port and trailing `/`), it warns and checks only `country_domain`: firmware that
+uses `token.r` truncates it and live view fails with `-10014 request turnserver
+failed`. For those robots, onboard a server whose `token.r` fits and use the same
+short name as the camera domain (for example `api-r.example.com:443`, giving
+`token.r = r.example.com/`). For an unknown model or a new vacuum whose model is
+not known yet, it checks both inputs conservatively; configure both endpoints or first identify the model.
 The initial configuration check only tests the API and MQTT listeners. Camera
 checks always verify certificates, even if the CLI's insecure option is used
-for the admin connection. A Saros can use a short camera domain with a longer
-API/token hostname; a Qrevo with an explicit token port does not require a
+for the admin connection. A Saros 10R on US firmware can use a short camera
+domain with a longer API/token hostname; a Qrevo with an explicit token port does not require a
 separate camera-domain listener on 443.
 
 Preflight also POSTs to the bootstrap route and checks that its advertised TURN

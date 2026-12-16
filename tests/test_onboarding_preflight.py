@@ -78,19 +78,75 @@ def test_initial_configuration_defers_camera_checks_until_device_selection(monke
     assert len(calls) == 2
 
 
-@pytest.mark.parametrize(("model", "token", "country", "endpoint"), [
-    ("roborock.vacuum.a144", "roborock.example.com:555/", "api-vac.cc/", ("api-vac.cc", 443)),
-    ("roborock.vacuum.a87", "vac.cc:556/", "api-vac.cc/", ("vac.cc", 556)),
-])
-def test_selected_model_only_requires_observed_camera_endpoint(monkeypatch, model, token, country, endpoint):
+def test_a87_only_requires_token_r_camera_endpoint(monkeypatch):
     calls = []
     monkeypatch.setattr(onboarding_shared, "_probe_tls_endpoint", lambda **kw: calls.append(kw))
     onboarding_shared.perform_camera_preflight(
-        api=_FakeApi(_camera_status()), stack_server=token, country_domain=country,
-        model=model, output=StringIO(),
+        api=_FakeApi(_camera_status()), stack_server="vac.cc:556/", country_domain="api-vac.cc/",
+        model="roborock.vacuum.a87", output=StringIO(),
     )
-    assert [(c["host"], c["port"]) for c in calls] == [endpoint]
+    assert [(c["host"], c["port"]) for c in calls] == [("vac.cc", 556)]
     assert calls[0]["allow_insecure_tls"] is False
+
+
+@pytest.mark.parametrize("model", ["roborock.vacuum.a144", "roborock.vacuum.a232"])
+def test_saros_10r_checks_token_r_and_country_domain(monkeypatch, model):
+    # US a144 firmware uses country_domain; EU a144 (#348) and a232 (#342) use token.r.
+    calls = []
+    monkeypatch.setattr(onboarding_shared, "_probe_tls_endpoint", lambda **kw: calls.append(kw))
+    output = StringIO()
+    onboarding_shared.perform_camera_preflight(
+        api=_FakeApi(_camera_status()), stack_server="r.example.com/", country_domain="api-vac.cc/",
+        model=model, output=output,
+    )
+    assert [(c["host"], c["port"], c["allow_insecure_tls"]) for c in calls] == [
+        ("r.example.com", 443, False), ("api-vac.cc", 443, False),
+    ]
+    assert "WARNING" not in output.getvalue()
+
+
+def test_saros_10r_token_r_tls_failure_blocks_camera_pairing(monkeypatch):
+    def probe(**kw):
+        if kw["host"] == "r.example.com":
+            raise RuntimeError("TLS certificate verification failed")
+    monkeypatch.setattr(onboarding_shared, "_probe_tls_endpoint", probe)
+    with pytest.raises(RuntimeError, match="Camera bootstrap preflight failed"):
+        onboarding_shared.perform_camera_preflight(
+            api=_FakeApi(_camera_status()), stack_server="r.example.com/",
+            country_domain="api-vac.cc/", model="roborock.vacuum.a144", output=StringIO(),
+        )
+
+
+@pytest.mark.parametrize("model", ["roborock.vacuum.a144", "roborock.vacuum.a232"])
+def test_saros_10r_long_token_r_warns_and_checks_country_domain(monkeypatch, model):
+    calls = []
+    monkeypatch.setattr(onboarding_shared, "_probe_tls_endpoint", lambda **kw: calls.append(kw))
+    output = StringIO()
+    onboarding_shared.perform_camera_preflight(
+        api=_FakeApi(_camera_status()), stack_server="roborock.example.com:555/",
+        country_domain="api-vac.cc/", model=model, output=output,
+    )
+    assert [(c["host"], c["port"]) for c in calls] == [("api-vac.cc", 443)]
+    text = output.getvalue()
+    assert "WARNING: token.r 'roborock.example.com:555/' is 25 characters" in text
+    assert "'roborock.exampliot.roborock.com'" in text
+    assert "-10014" in text
+
+
+def test_saros_10r_token_r_length_boundary():
+    warnings: list[str] = []
+    endpoints = onboarding_shared.camera_bootstrap_endpoints(
+        stack_server="r.example.com:1/", country_domain="api-vac.cc/",
+        model="roborock.vacuum.a144", warnings=warnings,
+    )
+    assert len("r.example.com:1/") == 16  # one over the limit: warned and skipped
+    assert endpoints == [("api-vac.cc", 443)] and len(warnings) == 1
+    warnings.clear()
+    endpoints = onboarding_shared.camera_bootstrap_endpoints(
+        stack_server="rr.example.com/", country_domain="api-vac.cc/",
+        model="roborock.vacuum.a144", warnings=warnings,
+    )
+    assert endpoints == [("rr.example.com", 443), ("api-vac.cc", 443)] and warnings == []
 
 
 @pytest.mark.parametrize("value", ["vac.cc:555", "too-long.example:555/", "123456789012345"])
