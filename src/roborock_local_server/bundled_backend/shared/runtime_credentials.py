@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections import Counter
 from datetime import datetime, timezone
 import json
+import logging
 from pathlib import Path
 import secrets
 import threading
@@ -12,6 +13,9 @@ from typing import Any
 from urllib.parse import parse_qs
 
 from .data_helpers import utcnow_iso
+from .inventory_io import atomic_write_inventory
+
+_LOGGER = logging.getLogger(__name__)
 
 
 def _clean_str(value: Any) -> str:
@@ -263,7 +267,11 @@ class RuntimeCredentialsStore:
         payload["updated_at"] = utcnow_iso()
         payload["devices"] = self.devices()
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+        # The load-time merge can drop records, so this file sees its first
+        # destructive rewrite at startup. Write it atomically (temp file plus
+        # os.replace, like the inventory writer): a crash mid-write must not
+        # truncate the store and lose every device's MQTT credentials.
+        atomic_write_inventory(self.path, payload)
 
     def bootstrap_value(self, key: str, default: Any = "") -> Any:
         with self._lock:
@@ -392,12 +400,23 @@ class RuntimeCredentialsStore:
         Blind onboarding records a device under a placeholder duid (duid ==
         did) together with the MQTT credentials it learned; a later cloud
         import can add a second record that shares the same did. The record
-        with the real cloud duid wins as the base, the stale credentials stay
-        valid until re-onboarding replaces them, and the local key that was
-        issued together with those credentials travels with them (the vacuum
-        still uses that key until it is re-onboarded and issued a new one).
+        with the real cloud duid wins as the base and the stale credentials
+        stay valid until re-onboarding replaces them.
+
+        The merge never moves the local key: the cloud/inventory key wins,
+        the same rule sync_inventory enforces on every refresh, so a moved
+        key cannot be silently reverted by the next sync.
+
+        Only groups that carry at most one real-duid record are merged
+        automatically. sync_inventory assigns the did by model and can give
+        a newly imported cloud device the did of a different, already-paired
+        vacuum; merging two distinct real duids would delete one device's
+        identity, so such groups are left untouched and logged for manual
+        repair (link_did_to_duid deliberately refuses to reassign a did for
+        the same reason).
         """
         changed = False
+        skipped: set[str] = set()
         while True:
             groups: dict[str, list[int]] = {}
             for index, device in enumerate(self._devices):
@@ -405,13 +424,36 @@ class RuntimeCredentialsStore:
                 if did:
                     groups.setdefault(did, []).append(index)
             duplicate = next(
-                (indexes for indexes in groups.values() if len(indexes) > 1),
+                (
+                    indexes
+                    for group_did, indexes in groups.items()
+                    if len(indexes) > 1 and group_did not in skipped
+                ),
                 None,
             )
             if duplicate is None:
                 break
 
             did = _clean_str(self._devices[duplicate[0]].get("did"))
+            real_indexes = [
+                index
+                for index in duplicate
+                if _clean_str(self._devices[index].get("duid")) not in ("", did)
+            ]
+            if len(real_indexes) > 1:
+                real_duids = ", ".join(
+                    _clean_str(self._devices[index].get("duid")) for index in real_indexes
+                )
+                _LOGGER.warning(
+                    "did %s is claimed by %d distinct device records (duids: %s); "
+                    "leaving them untouched, manual repair required",
+                    did,
+                    len(real_indexes),
+                    real_duids,
+                )
+                skipped.add(did)
+                continue
+
             primary_index = duplicate[0]
             for index in duplicate[1:]:
                 primary = self._devices[primary_index]
@@ -445,30 +487,10 @@ class RuntimeCredentialsStore:
                     _clean_str(self._devices[index].get("updated_at")),
                 ),
             )
-            primary = self._devices[primary_index]
-            secondary = self._devices[secondary_index]
-            primary_has_creds = bool(
-                _clean_str(primary.get("device_mqtt_usr"))
-                or _clean_str(primary.get("device_mqtt_pass"))
-            )
-            secondary_has_creds = bool(
-                _clean_str(secondary.get("device_mqtt_usr"))
-                or _clean_str(secondary.get("device_mqtt_pass"))
-            )
-            carry_localkey = (
-                secondary_has_creds
-                and not primary_has_creds
-                and bool(_clean_str(secondary.get("localkey")))
-            )
             merged_primary, merged = self._merge_device_records_locked(primary_index, secondary_index)
             if not merged:
                 continue
             changed = True
-            if carry_localkey:
-                merged_primary["localkey"] = _clean_str(secondary.get("localkey"))
-                merged_primary["local_key_source"] = _clean_str(
-                    secondary.get("local_key_source")
-                ) or _clean_str(merged_primary.get("local_key_source"))
         return changed
 
     @staticmethod

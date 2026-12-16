@@ -553,7 +553,7 @@ def test_authorize_connect_accepts_unknown_device_credentials_only_for_matching_
     assert rejected_candidate is None
 
 
-def test_authorize_connect_learns_reonboarding_credentials_when_stale_duplicate_shares_did(tmp_path) -> None:
+def test_authorize_connect_learns_reonboarding_credentials_when_stale_duplicate_shares_did(tmp_path, caplog) -> None:
     # Issue #222: blind onboarding records a device under a placeholder duid
     # (duid == did) with learned MQTT credentials, then a cloud import adds a
     # second record sharing the same did. Re-onboarding that vacuum must
@@ -662,11 +662,12 @@ def test_authorize_connect_learns_reonboarding_credentials_when_stale_duplicate_
     # The provisional grant is confirmed when the vacuum publishes on its own topic.
     proxy._set_pending_onboarding_auth("1", candidate)
     proxy._register_conn_endpoints("1", _FakeSourceSocket(), _FakeBackendSocket())
-    proxy._trace_packet(
-        "1",
-        "c2b",
-        _build_publish_packet(topic="rr/d/i/1103821560705/new-mqtt-user"),
-    )
+    with caplog.at_level(logging.WARNING, logger="test.mqtt_tls_proxy"):
+        proxy._trace_packet(
+            "1",
+            "c2b",
+            _build_publish_packet(topic="rr/d/i/1103821560705/new-mqtt-user"),
+        )
 
     devices = [
         device
@@ -678,6 +679,12 @@ def test_authorize_connect_learns_reonboarding_credentials_when_stale_duplicate_
     assert persisted["duid"] == "6HL2zfniaoYYV01CkVuhkO"
     assert persisted["device_mqtt_usr"] == "new-mqtt-user"
     assert persisted["device_mqtt_pass"] == "new-mqtt-pass"
+
+    # Replacing stored credentials during re-onboarding is logged as a
+    # warning naming the previous username (audit trail for an unintended
+    # takeover during an open session).
+    assert "replaced stored MQTT credentials" in caplog.text
+    assert "previous_username=old-mqtt-user" in caplog.text
 
     # The vacuum reconnects with the freshly learned credentials and is
     # authorized directly afterwards.

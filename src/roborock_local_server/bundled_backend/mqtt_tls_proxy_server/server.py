@@ -426,6 +426,19 @@ class MqttTlsProxy:
             self._pop_pending_onboarding_auth(conn_id)
             self._close_conn_endpoints(conn_id)
             return False
+        # Resolve the stored credentials before replacing them so the audit
+        # warning below can name what was overwritten. A replacement means a
+        # device that already had credentials re-learned them during an open
+        # onboarding session, which deserves a louder log line than a
+        # first-time learn (especially behind a trusted proxy, where the
+        # target-IP check is skipped).
+        previous_username = ""
+        if candidate.get("replace_credentials"):
+            existing_device = self.runtime_credentials.resolve_device(
+                did=str(candidate.get("did", "") or ""),
+                duid=str(candidate.get("duid", "") or ""),
+            )
+            previous_username = str((existing_device or {}).get("device_mqtt_usr") or "").strip()
         learned = self.runtime_credentials.confirm_device_mqtt_credentials(
             did=candidate.get("did", ""),
             duid=candidate.get("duid", ""),
@@ -451,6 +464,15 @@ class MqttTlsProxy:
             learned.get("duid", ""),
             candidate["username"],
         )
+        if candidate.get("replace_credentials"):
+            self.logger.warning(
+                "[conn %s] replaced stored MQTT credentials during device-confirmed "
+                "re-onboarding did=%s previous_username=%s username=%s",
+                conn_id,
+                candidate.get("did", ""),
+                previous_username,
+                candidate["username"],
+            )
         if self._on_onboarding_credentials_learned is not None:
             try:
                 self._on_onboarding_credentials_learned()
