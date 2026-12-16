@@ -54,6 +54,8 @@ These reports remain unresolved:
 |---|---|---|
 | Qrevo Edge 2 Pro / cloud alias Qrevo Curv 2 Pro (a226), `02.43.62` | Let's Encrypt accepted; onboarding and HA control, official iOS video, and go2rtc two-way audio reported. | Custom server at `6030080` with product/plugin patches; activation used the cloud app. Forced-relay media was not verified. [#223](https://github.com/Python-roborock/local_roborock_server/issues/223) |
 | Qrevo Edge 2 Pro (a226), `02.43.62` | Let's Encrypt accepted; fresh camera startup, video and two-way audio with WAN blocked, including recovery after host reboot. | Custom server at `02a1770`, apex-host/bootstrap changes, modified go2rtc and a custom L01 bridge. Cleaning, docking, maps, HA and official-app control after migration were not tested. [#239](https://github.com/Python-roborock/local_roborock_server/issues/239) |
+| Qrevo Edge 2 Pro / cloud alias Qrevo Curv 2 Pro (a226), `02.45.78` | Firmware update from `02.43.62` through the local server; HA status and maps, camera (including voice chat), Matter and the official iOS app kept working after the update without re-onboarding. | Own build of the unmerged firmware-update [PR #255](https://github.com/Python-roborock/local_roborock_server/pull/255) at `b683974` with an extra EU package host. Cleaning runs, schedules and routines were not tested on `02.45.78`. [#321](https://github.com/Python-roborock/local_roborock_server/issues/321) |
+| Qrevo Edge 2 (a298), `02.15.44`, long hostname | Camera video and two-way audio without re-onboarding, by serving the firmware-truncated camera hostname on 443. | The extra listener uses the compromised-intermediate certificate method from #230; the stock onboarding, maps, HA and official-app results on the same unit are in the supported table. [#345](https://github.com/Python-roborock/local_roborock_server/issues/345) |
 | China P20 (a184), factory `02.22.56` | Commands, maps/editing, schedules and camera reported working fully local without initial cloud registration. | Custom interception using certificates derived from a compromised intermediate, not a normal publicly issued certificate for an owned domain. Factory firmware, never updated. This does not resolve the a143/a146/a96 failures above. [#228](https://github.com/Python-roborock/local_roborock_server/issues/228), [#229](https://github.com/Python-roborock/local_roborock_server/issues/229), [#230](https://github.com/Python-roborock/local_roborock_server/issues/230) |
 | Q7 M5+ (sc05), firmware not reported | Experimental B01 bootstrap, MQTT connection and inbound decoding. | Unmerged [PR #96](https://github.com/Python-roborock/local_roborock_server/pull/96); outbound commands/maps and the alternate RSA request branch are outside its reported scope. |
 | Q7 TF+ (sc05), `03.01.80` | Local operation including HA reported after initial cloud pairing. | Custom HTTPS/MQTT interception with compromised-intermediate certificates; not the standard onboarding flow. [PR #96 follow-up](https://github.com/Python-roborock/local_roborock_server/pull/96#issuecomment-6428123943) |
@@ -77,13 +79,13 @@ Cloudflare can provide DNS validation for several certificate issuers. Its use a
 | Roborock S5 Max | `02.16.62` | ❓ | ✅ | ❓ | ❓ | [#3](https://github.com/Python-roborock/local_roborock_server/issues/3#issuecomment-5450368775) |
 | Roborock S5 Max (s5e) | `02.16.68` | ❓ | ✅ | ❓ | ❓ | [#146](https://github.com/Python-roborock/local_roborock_server/issues/146) |
 | Roborock S6 | `02.33.88` (`3.5.8_2700`) | ❓ | ✅ | ❓ | ❓ | [#158](https://github.com/Python-roborock/local_roborock_server/issues/158) |
-| Roborock S6 Pure (a08) | `02.13.68` | ❓ | ✅ | ❌ | ❓ | [#191](https://github.com/Python-roborock/local_roborock_server/issues/191), [chain-specific follow-up](https://github.com/Python-roborock/local_roborock_server/issues/191#issuecomment-6431411331) |
+| Roborock S6 Pure (a08) | `02.13.68` | ❓ | ✅ | ❌ | ❓ | [#191](https://github.com/Python-roborock/local_roborock_server/issues/191), [chain-specific follow-up](https://github.com/Python-roborock/local_roborock_server/issues/191#issuecomment-6431411331), [built-in Actalis follow-up](https://github.com/Python-roborock/local_roborock_server/issues/191#issuecomment-7575967445) |
 | Roborock S6 MaxV (a10) | `01.58.02` | ✅ | ❓ | ❌ | ❓ | [#122](https://github.com/Python-roborock/local_roborock_server/issues/122) |
 | Roborock S6 MaxV (a10) | `01.60.52` | ❓ | ❓ | ❌ | ✅ | [#177](https://github.com/Python-roborock/local_roborock_server/issues/177) |
 | Roborock S6 MaxV (a10) | `02.33.88` | ❌ | ✅ | ❌ | ❓ | [#231](https://github.com/Python-roborock/local_roborock_server/issues/231) |
 | Roborock S6 MaxV (a10) | `02.62.46` | ✅ | ❓ | ❓ | ❓ | [#236](https://github.com/Python-roborock/local_roborock_server/issues/236) |
 | Roborock S7 | Not reported | ❓ | ✅ | ❌ | ✅ | [#3](https://github.com/Python-roborock/local_roborock_server/issues/3) |
-| Roborock S7 (a15) | `02.16.12` | ❓ | ✅ | ❓ | ❓ | [#257](https://github.com/Python-roborock/local_roborock_server/pull/257) |
+| Roborock S7 (a15) | `02.16.12` | ❓ | ✅ | ❌ | ❓ | [#257](https://github.com/Python-roborock/local_roborock_server/pull/257), [#277](https://github.com/Python-roborock/local_roborock_server/issues/277) |
 | Roborock S7 MaxV | Not reported | ❓ | ❓ | ✅ | ❓ | — |
 | Roborock S7 MaxV (a27) | `02.59.36` | ✅ | ✅ | ✅ | ❓ | [#49](https://github.com/Python-roborock/local_roborock_server/issues/49), [#118](https://github.com/Python-roborock/local_roborock_server/issues/118), [#129](https://github.com/Python-roborock/local_roborock_server/issues/129), [#215](https://github.com/Python-roborock/local_roborock_server/issues/215) |
 | Roborock S7 Max Ultra | `02.26.80` | ❓ | ❓ | ✅ | ❓ | [#79](https://github.com/Python-roborock/local_roborock_server/issues/79#issuecomment-5637657592) |
@@ -97,19 +99,29 @@ Cloudflare can provide DNS validation for several certificate issuers. Its use a
 | Roborock S8 Pro Ultra (a70) | `02.20.30` | ✅ | ❓ | ✅ | ❓ | [#130](https://github.com/Python-roborock/local_roborock_server/issues/130), [#178](https://github.com/Python-roborock/local_roborock_server/issues/178) |
 | Roborock Saros 10 (a147) | `02.44.28` | ✅ | ❓ | ❓ | ❓ | [#127](https://github.com/Python-roborock/local_roborock_server/issues/127) |
 | Roborock Saros 10R | `02.50.56` | ❓ | ❓ | ❓ | ❓ | [#78](https://github.com/Python-roborock/local_roborock_server/issues/78) |
+| Roborock Saros 10R (a144) | `02.49.20` | ✅ | ❓ | ✅ | ❓ | [#343](https://github.com/Python-roborock/local_roborock_server/issues/343), [#348](https://github.com/Python-roborock/local_roborock_server/issues/348), [#357](https://github.com/Python-roborock/local_roborock_server/issues/357) |
 | Roborock Saros 10R | `02.52.32` | ✅ | ❓ | ✅ | ❓ | — |
-| Roborock Saros 10R (a144) | `02.52.86` | ❓ | ❓ | ✅ | ❓ | [#57](https://github.com/Python-roborock/local_roborock_server/issues/57), [#61](https://github.com/Python-roborock/local_roborock_server/issues/61) |
-| Roborock Saros 20 | `02.55.44` | ❓ | ❓ | ✅ | ❓ | [#131](https://github.com/Python-roborock/local_roborock_server/issues/131) |
+| Roborock Saros 10R (a144) | `02.52.86` | ✅ | ❓ | ✅ | ❓ | [#57](https://github.com/Python-roborock/local_roborock_server/issues/57), [#61](https://github.com/Python-roborock/local_roborock_server/issues/61), [#286](https://github.com/Python-roborock/local_roborock_server/issues/286) |
+| Roborock Saros 10R Complete (a232) | `02.52.86` | ✅ | ❓ | ❓ | ❓ | [#342](https://github.com/Python-roborock/local_roborock_server/issues/342) |
+| Roborock Saros 20 | `02.47.62` | ❓ | ❓ | ✅ | ❓ | [#275](https://github.com/Python-roborock/local_roborock_server/issues/275) |
+| Roborock Saros 20 (a288) | `02.55.44` | ✅ | ❓ | ✅ | ❓ | [#131](https://github.com/Python-roborock/local_roborock_server/issues/131), [#302](https://github.com/Python-roborock/local_roborock_server/issues/302) |
+| Roborock Saros 20 (a288) | `02.57.88` | ❓ | ❓ | ✅ | ❓ | [#275](https://github.com/Python-roborock/local_roborock_server/issues/275#issuecomment-7042832941), [#302](https://github.com/Python-roborock/local_roborock_server/issues/302#issuecomment-7127022062) |
 | Roborock Saros 20 Complete (a288) | `02.55.44` | ✅ | ❓ | ❓ | ❓ | [#98](https://github.com/Python-roborock/local_roborock_server/issues/98) |
 | Roborock Saros 20 Flow Complete (a307) | `02.23.52` | ❓ | ❓ | ✅ | ❓ | [#151](https://github.com/Python-roborock/local_roborock_server/issues/151) |
+| Roborock Saros 20 Set (a288) | `02.55.44` | ✅ | ❓ | ❓ | ❓ | [#320](https://github.com/Python-roborock/local_roborock_server/issues/320) |
 | Roborock Saros 20 Neo (a296) | `02.27.04` | ❓ | ❓ | ✅ | ❓ | [#139](https://github.com/Python-roborock/local_roborock_server/issues/139) |
 | Roborock Saros 20 Neo (a296) | `02.29.56` | ❓ | ❓ | ✅ | ❓ | [#139](https://github.com/Python-roborock/local_roborock_server/issues/139#issuecomment-6154525857), [#139](https://github.com/Python-roborock/local_roborock_server/issues/139#issuecomment-6247548897) |
+| Roborock Saros 20 Neo (a296) | `02.33.88` | ❓ | ❓ | ✅ | ❓ | [#296](https://github.com/Python-roborock/local_roborock_server/issues/296) |
 | Roborock Saros 20 Sonic (a279) | `02.42.52` | ✅ | ❓ | ❓ | ❓ | [#84](https://github.com/Python-roborock/local_roborock_server/pull/84#issuecomment-5701936113) |
-| Roborock Saros 20 Sonic (a279) | `02.58.82` | ✅ | ❓ | ❓ | ❓ | [#217 resolved follow-up](https://github.com/Python-roborock/local_roborock_server/issues/217#issuecomment-6504895070) |
+| Roborock Saros 20 Sonic Complete (a279) | `02.54.28` | ❓ | ❓ | ✅ | ❓ | [#305](https://github.com/Python-roborock/local_roborock_server/issues/305) |
+| Roborock Saros 20 Sonic (a279) | `02.56.60` | ❓ | ❓ | ✅ | ❓ | [#327](https://github.com/Python-roborock/local_roborock_server/issues/327) |
+| Roborock Saros 20 Sonic (a279) | `02.58.82` | ✅ | ✅ | ❓ | ❓ | [#217 resolved follow-up](https://github.com/Python-roborock/local_roborock_server/issues/217#issuecomment-6504895070), [Actalis data point in #317](https://github.com/Python-roborock/local_roborock_server/issues/317) |
 | Roborock Saros 20X (a288) | `02.55.44` | ✅ | ❓ | ✅ | ❓ | [#114](https://github.com/Python-roborock/local_roborock_server/issues/114) |
 | Roborock G30U | `02.52.32` | ✅ | ❓ | ❓ | ❓ | — |
 | Roborock Q5+ (a34) | `02.06.56` | ❌ | ✅ | ❌ | ❓ | [#117](https://github.com/Python-roborock/local_roborock_server/issues/117) |
 | Roborock Q5 Pro | `02.04.66` | ❌ | ❓ | ✅ | ❓ | [#56](https://github.com/Python-roborock/local_roborock_server/issues/56), [#97](https://github.com/Python-roborock/local_roborock_server/issues/97) |
+| Roborock Q7 Max (a38) | `02.09.06` | ❓ | ✅ | ❓ | ❓ | [#317](https://github.com/Python-roborock/local_roborock_server/issues/317#issuecomment-7420405968) |
+| Roborock Q7 Max (a38) | `02.09.18` | ❌ | ✅ | ❓ | ❓ | [#317](https://github.com/Python-roborock/local_roborock_server/issues/317); a second unit stalls after Wi-Fi join, see notes |
 | Roborock Q8 Max | `02.06.86` | ❓ | ❓ | ✅ | ❓ | [#70](https://github.com/Python-roborock/local_roborock_server/issues/70) |
 | Roborock Q8 Max+ | `02.07.60` | ✅ | ❓ | ❓ | ❓ | [#216](https://github.com/Python-roborock/local_roborock_server/issues/216) |
 | Roborock QV 35A (a168) | `02.49.24` | ✅ | ❓ | ❓ | ❓ | [#119](https://github.com/Python-roborock/local_roborock_server/issues/119) |
@@ -118,9 +130,10 @@ Cloudflare can provide DNS validation for several certificate issuers. Its use a
 | QRevo 2 Pro (a294) | `02.33.88` in HA; `02.37.80` in device telemetry | ❓ | ❓ | ✅ | ❓ | [#192](https://github.com/Python-roborock/local_roborock_server/issues/192); version discrepancy unresolved |
 | QRevo 2 Pro / ProX (a294) | `02.40.54` | ✅ | ❓ | ✅ | ❓ | [#160](https://github.com/Python-roborock/local_roborock_server/issues/160), [#242](https://github.com/Python-roborock/local_roborock_server/issues/242) |
 | QRevo 2 Pro (a294) | `02.44.86` | ❓ | ✅ | ✅ | ❓ | [#279](https://github.com/Python-roborock/local_roborock_server/pull/279), [#300](https://github.com/Python-roborock/local_roborock_server/issues/300) |
+| QRevo 5AE (a170) | `02.16.64` | ✅ | ❓ | ❓ | ❓ | [#346](https://github.com/Python-roborock/local_roborock_server/issues/346) |
 | QRevo 5AE | `02.33.88` | ✅ | ❓ | ❓ | ❓ | [#218](https://github.com/Python-roborock/local_roborock_server/issues/218) |
 | QRevo 3 Pro (a296) | `02.27.04` | ✅ | ❌ | ❌ | ❓ | [#170](https://github.com/Python-roborock/local_roborock_server/issues/170) |
-| QRevo Curv | `02.28.60` | ❓ | ❓ | ✅ | ❓ | [#60](https://github.com/Python-roborock/local_roborock_server/issues/60) |
+| QRevo Curv (a135) | `02.28.60` | ❓ | ❓ | ✅ | ❓ | [#60](https://github.com/Python-roborock/local_roborock_server/issues/60), [#329](https://github.com/Python-roborock/local_roborock_server/issues/329) |
 | QRevo Curv (a135) | `02.28.92` | ❓ | ❓ | ✅ | ❓ | [#110](https://github.com/Python-roborock/local_roborock_server/issues/110) |
 | QRevo Curv 2 Pro | `02.45.78` | ❓ | ❓ | ✅ | ❓ | [#128](https://github.com/Python-roborock/local_roborock_server/issues/128), [#233](https://github.com/Python-roborock/local_roborock_server/issues/233) |
 | QRevo Curv 2 Flow | `02.33.88` | ❓ | ❓ | ✅ | ❓ | [#141](https://github.com/Python-roborock/local_roborock_server/issues/141) |
@@ -128,10 +141,15 @@ Cloudflare can provide DNS validation for several certificate issuers. Its use a
 | QRevo CurvX | `02.35.88` | ✅ | ❓ | ❓ | ❓ | [#64](https://github.com/Python-roborock/local_roborock_server/issues/64) |
 | QRevo Edge | `02.22.52` | ❓ | ❓ | ✅ | ❓ | [#90](https://github.com/Python-roborock/local_roborock_server/issues/90) |
 | QRevo Edge | `02.28.60` | ❓ | ❓ | ✅ | ❓ | [#198](https://github.com/Python-roborock/local_roborock_server/issues/198) |
-| Qrevo EdgeT (a197) | `02.19.42` | ❓ | ❓ | ✅ | ❓ | [#337](https://github.com/Python-roborock/local_roborock_server/issues/337) |
+| Qrevo EdgeT (a197) | `02.19.42` | ✅ | ❓ | ✅ | ❓ | [#332](https://github.com/Python-roborock/local_roborock_server/issues/332), [#337](https://github.com/Python-roborock/local_roborock_server/issues/337) |
+| Qrevo EdgeT (a197) | `02.33.88` | ❓ | ❓ | ✅ | ❓ | [#326](https://github.com/Python-roborock/local_roborock_server/issues/326) |
 | QRevo Edge 2 Set (a298) | `02.15.44` | ❓ | ❓ | ✅ | ❓ | [#84](https://github.com/Python-roborock/local_roborock_server/pull/84#issuecomment-5684924538), [#59](https://github.com/Python-roborock/local_roborock_server/issues/59#issuecomment-5848488145) |
+| Qrevo Edge 2 (a298) | `02.15.44` | ✅ | ❓ | ✅ | ❓ | [#304](https://github.com/Python-roborock/local_roborock_server/issues/304), [#306](https://github.com/Python-roborock/local_roborock_server/issues/306), [#345](https://github.com/Python-roborock/local_roborock_server/issues/345), [#363](https://github.com/Python-roborock/local_roborock_server/issues/363) |
 | Qrevo Edge 2 Pro (a226) | `02.33.88` | ✅ | ❓ | ❓ | ❓ | [#237](https://github.com/Python-roborock/local_roborock_server/issues/237) |
-| Qrevo Edge 2 Flow (a328 as reported) | `02.33.88` | ❓ | ❓ | ✅ | ❓ | [#256](https://github.com/Python-roborock/local_roborock_server/issues/256) |
+| Qrevo Edge 2 Flow (a328) | `02.24.36` | ❓ | ❓ | ✅ | ❓ | [#290](https://github.com/Python-roborock/local_roborock_server/issues/290), [#334](https://github.com/Python-roborock/local_roborock_server/issues/334) |
+| Qrevo Edge 2 Flow (a328) | `02.29.06` | ❓ | ❓ | ✅ | ❓ | [#303](https://github.com/Python-roborock/local_roborock_server/issues/303), [camera follow-up in #256](https://github.com/Python-roborock/local_roborock_server/issues/256#issuecomment-7661259865) |
+| Qrevo Edge 2 Flow (a328) | `02.33.88` | ❓ | ❓ | ✅ | ❓ | [#256](https://github.com/Python-roborock/local_roborock_server/issues/256), [#287](https://github.com/Python-roborock/local_roborock_server/issues/287) |
+| QRevo Edge 3 Pro (a296) | `02.27.04` | ❓ | ❓ | ✅ | ❓ | [#328](https://github.com/Python-roborock/local_roborock_server/issues/328); contrasts with the QRevo 3 Pro Let's Encrypt failure in [#170](https://github.com/Python-roborock/local_roborock_server/issues/170) |
 | QRevo Edge 3 Pro (a296 as reported) | `02.32.54` | ❓ | ❓ | ❓ | ❓ | [#246](https://github.com/Python-roborock/local_roborock_server/issues/246); issuer unknown, ZeroSSL configured |
 | QRevo Edge 5V1 / S5A (a187) | `02.29.08` | ❓ | ❓ | ✅ | ❓ | [#172](https://github.com/Python-roborock/local_roborock_server/issues/172) |
 | QRevo MaxV | Not reported | ✅ | ❓ | ✅ | ❓ | — |
@@ -142,14 +160,17 @@ Cloudflare can provide DNS validation for several certificate issuers. Its use a
 | QRevo S5V (a170) | `02.09.70` | ❓ | ❓ | ❓ | ❓ | [#52](https://github.com/Python-roborock/local_roborock_server/issues/52#issuecomment-4826867624) |
 | QRevo S5V (a170) | `02.16.64` | ❓ | ❓ | ✅ | ❓ | [#52](https://github.com/Python-roborock/local_roborock_server/issues/52) |
 | QRevo S5V (a170) | `02.33.88` | ❓ | ❓ | ✅ | ❓ | [#148](https://github.com/Python-roborock/local_roborock_server/issues/148) |
+| QRevo S Pro (a326) | `02.33.88` | ✅ | ❓ | ❓ | ❓ | [#316](https://github.com/Python-roborock/local_roborock_server/issues/316) |
 | QRevo S Pro (a326) | `02.35.88` | ❓ | ❓ | ✅ | ❓ | [#150](https://github.com/Python-roborock/local_roborock_server/issues/150) |
 | QRevo S Pro (a326) | `02.36.38` | ❓ | ❓ | ✅ | ❓ | [#132](https://github.com/Python-roborock/local_roborock_server/issues/132) |
 | QRevo S Pro (a326) | `02.49.24` | ✅ | ❓ | ✅ | ❓ | [#156](https://github.com/Python-roborock/local_roborock_server/issues/156), [#186](https://github.com/Python-roborock/local_roborock_server/issues/186) |
 | QRevo Slim | `02.43.38` | ✅ | ❓ | ❓ | ❓ | [#175](https://github.com/Python-roborock/local_roborock_server/issues/175) |
+| QX Revo (QX0PEA) | `02.20.60` | ✅ | ❓ | ❌ | ❓ | [#269](https://github.com/Python-roborock/local_roborock_server/issues/269); ZeroSSL only with an ECDSA certificate |
 | QX Revo Plus (Costco version) | Not reported | ❓ | ❓ | ✅ | ❓ | [#89](https://github.com/Python-roborock/local_roborock_server/pull/89) |
 | QX Revo Plus (Costco version) | `02.49.24` | ✅ | ❓ | ❓ | ❓ | [#147](https://github.com/Python-roborock/local_roborock_server/issues/147) |
 | QX Revo Plus (a168 as reported) | `02.27.40` | ✅ | ❓ | ❓ | ❓ | [#248](https://github.com/Python-roborock/local_roborock_server/issues/248) |
-| QX Revo Ultra 2 (a298) | `02.15.44` | ❓ | ✅ | ✅ | ❓ | [#193](https://github.com/Python-roborock/local_roborock_server/issues/193), [#359](https://github.com/Python-roborock/local_roborock_server/issues/359) |
+| QX Revo Ultra (a197) | `02.21.66` | ❓ | ❓ | ✅ | ❓ | [#323](https://github.com/Python-roborock/local_roborock_server/issues/323) |
+| QX Revo Ultra 2 (a298) | `02.15.44` | ❓ | ✅ | ✅ | ❓ | [#193](https://github.com/Python-roborock/local_roborock_server/issues/193), [#347](https://github.com/Python-roborock/local_roborock_server/issues/347), [#359](https://github.com/Python-roborock/local_roborock_server/issues/359) |
 
 Setup notes:
 
@@ -183,6 +204,20 @@ Setup notes:
 - QRevo Slim: the certificate was issued through Pangolin (Traefik) and reported as ZeroSSL.
 - QRevo Master: the SSL.com result used a Sectigo Public Server Authentication CA DV R36 chain and a workaround for the proxy MQTT onboarding issue in [#83](https://github.com/Python-roborock/local_roborock_server/issues/83).
 - QX Revo Ultra 2: shares its model code and firmware with the QRevo Edge 2 Set. Public key recovery used header samples while query samples stayed at 0, which is expected.
+- S7 (a15) `02.16.12`: a Let's Encrypt YR2 certificate behind Traefik was rejected with `Unknown CA` during the handshake; an Actalis RSA-2048 certificate worked. MQTT used TLS 1.0, which had to be enabled on the proxy.
+- Saros 10R (a144) `02.49.20`: all three reports were greenfield units that had never been on the Roborock cloud. ZeroSSL with automatic DNS-01 worked in [#357](https://github.com/Python-roborock/local_roborock_server/issues/357) and [#348](https://github.com/Python-roborock/local_roborock_server/issues/348). In [#343](https://github.com/Python-roborock/local_roborock_server/issues/343), ZeroSSL issuance was rate limited (`retryafter=86400`), so the reporter used a provided Let's Encrypt YR1 certificate instead; the Cloudflare token needed `Zone:Read` as well as `DNS:Edit`. Mapping, map editing, HA (`vacuum.clean_area`) and LocalRock worked.
+- Saros 10R Complete (a232): shares firmware `02.52.86` with the a144 but is a separate model code. LocalRock hides its camera entry because the app does not know a232 yet.
+- Saros 20 (a288): a firmware update from `02.47.62` to `02.57.88` kept working, but LocalRock and HA kept showing the old firmware version until the vacuum reported `mqttOtaFirmwareVersion`.
+- Saros 20 Set (a288): `start_onboarding.py` did not complete; LocalRock pairing did, after waiting several minutes for the vacuum to start sending data. The server version was a `main` commit (`c836f4f`).
+- Saros 20 Sonic (a279): `02.54.28` and `02.56.60` are the first Let's Encrypt (ECDSA YE1/YE2) results for this model. The `02.54.28` unit kept WAN access during onboarding without problems. `02.58.82` also accepted an Actalis RSA-2048 chain without re-onboarding.
+- Q7 Max (a38) `02.09.18`: ZeroSSL was rejected with a TLS alert before any HTTP request; Actalis RSA-2048 worked on both ports. The vacuum made no connection until the stripped `token.r` host (`rr.<domain>`) also resolved to the server. A second unit on the same firmware joins Wi-Fi, takes a DHCP lease and then sends nothing in most cycles; that thread is still open.
+- QRevo 5AE (a170) `02.16.64`: `lab_status` was already 1 after onboarding, so the `set_lab_status` workaround for `02.33.88` was not needed.
+- QRevo Edge 3 Pro (a296) `02.27.04`: worked with a provided Let's Encrypt certificate (chain not reported) and "New vacuum" onboarding. The earlier QRevo 3 Pro report on the same model code and firmware failed with Let's Encrypt; both results are kept.
+- Qrevo EdgeT (a197): "New vacuum" onboarding worked without a Roborock account on both `02.19.42` and `02.33.88`. LocalRock pairing needs a cloud import first.
+- Qrevo Edge 2 (a298) and QX Revo Ultra 2 (a298) `02.15.44`: query samples stay at 0 and the key comes from v2 region header samples. First contact can take 3–4 minutes after the Wi-Fi packet, so the CLI's 5-minute poll window is tight. Let's Encrypt worked with RSA-2048 and ECDSA YE1 chains, including on a vacuum that was never registered to a Roborock account.
+- Qrevo Edge 2 Flow (a328): `02.24.36` also worked with a Let's Encrypt certificate from `tailscale cert` for a Tailscale MagicDNS name (`api-rr.<tailnet>.ts.net`) resolved to the LAN IP by local DNS; see [#290](https://github.com/Python-roborock/local_roborock_server/issues/290). In [#303](https://github.com/Python-roborock/local_roborock_server/issues/303), cloud-free onboarding timed out until the vacuum was first added to the cloud, on a network where Android preferred an IPv6 DNS server that bypassed Pi-hole.
+- QX Revo (QX0PEA) `02.20.60`: Let's Encrypt worked for HTTPS but failed for MQTT. ZeroSSL with the default RSA certificate failed with `no cipher suite supported by both client and server`; a ZeroSSL ECDSA P-256 certificate worked.
+- QX Revo Ultra (a197) `02.21.66`: Costco version of the Qrevo EdgeT; cloud import added it next to an already-onboarded Curv without disturbing it.
 
 The [report details](compatibility_reports.md) retain the newer setup profiles,
 camera qualifications, and unresolved requests behind these results.
