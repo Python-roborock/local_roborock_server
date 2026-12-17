@@ -1701,6 +1701,7 @@ class ReleaseSupervisor:
                         "unsupported_reason": str(onboarding.get("unsupported_reason") or "").strip(),
                         "key_state": {
                             "query_samples": int(key_state.get("query_samples") or 0),
+                            "header_samples": int(key_state.get("header_samples") or 0),
                         },
                     },
                 }

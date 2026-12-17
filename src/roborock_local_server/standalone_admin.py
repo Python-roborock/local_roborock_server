@@ -143,6 +143,7 @@ def _admin_dashboard_html(project_support: dict[str, Any]) -> str:
             const onboarding = vacuum.onboarding || {{}};
             const keyState = onboarding.key_state || {{}};
             addField(card, "Num query samples", Number(keyState.query_samples || 0));
+            addField(card, "Num header samples", Number(keyState.header_samples || 0));
             addField(card, "Public Key determined", yesNo(Boolean(onboarding.has_public_key)));
             addField(card, "Mqtt connected", yesNo(Boolean(vacuum.connected)));
             if (onboarding.unsupported) {{

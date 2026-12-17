@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import parse_qs
 
 from .data_helpers import utcnow_iso
+from .device_key_recovery import split_v2_region_sample
 
 if TYPE_CHECKING:
     from .runtime_credentials import RuntimeCredentialsStore
@@ -708,6 +709,7 @@ class RuntimeState:
             "guidance": "No onboarding session started.",
             "complete": False,
             "query_samples": 0,
+            "header_samples": 0,
             "has_public_key": False,
             "public_key_state": "missing",
             "connected": False,
@@ -792,13 +794,15 @@ class RuntimeState:
         )
         key_state = self._session_key_state_locked(best_did, best_duid)
         query_samples = int(key_state.get("query_samples") or 0)
+        header_samples = int(key_state.get("header_samples") or 0)
+        usable_samples = header_samples if header_samples > 0 else query_samples
         has_public_key = bool(key_state.get("has_modulus"))
         recovery_state = str(key_state.get("recovery_state") or "").strip()
         if has_public_key:
             public_key_state = "ready"
         elif recovery_state == "recovering":
             public_key_state = "recovering"
-        elif query_samples > 0:
+        elif usable_samples > 0:
             public_key_state = "collecting"
         else:
             public_key_state = "missing"
@@ -829,7 +833,7 @@ class RuntimeState:
         elif recovery_state == "recovering":
             status = "in_progress"
             guidance = "Public key recovery is running. Wait for it to finish or retry if it stalls."
-        elif query_samples > 0:
+        elif usable_samples > 0:
             status = "in_progress"
             guidance = (
                 "Signed requests were captured, but the public key is not ready yet. "
@@ -866,6 +870,7 @@ class RuntimeState:
             "guidance": guidance,
             "complete": complete,
             "query_samples": query_samples,
+            "header_samples": header_samples,
             "has_public_key": has_public_key,
             "public_key_state": public_key_state,
             "connected": connected,
@@ -981,6 +986,9 @@ class RuntimeState:
             return 0
         _key_dids, _key_models, key_details = self._load_key_state_locked()
         key_state = dict(key_details.get(normalized_did) or {})
+        header_samples = int(key_state.get("header_samples") or 0)
+        if header_samples > 0:
+            return header_samples
         return int(key_state.get("query_samples") or 0)
 
     def _resolve_pairing_target_locked(self, session: dict[str, Any]) -> dict[str, Any] | None:
@@ -1231,13 +1239,19 @@ class RuntimeState:
         elif has_required_messages and not has_public_key:
             onboarding_status = "need_reconnect_for_public_key"
             query_samples = int(key_state.get("query_samples") or 0)
+            header_samples = int(key_state.get("header_samples") or 0)
+            usable_samples = header_samples if header_samples > 0 else query_samples
             max_signature_len = int(key_state.get("max_signature_len") or 0)
             recovery_state = str(key_state.get("recovery_state") or "").strip()
             recovery_note = str(key_state.get("recovery_note") or "").strip()
-            if query_samples < 2:
+            if usable_samples < 2:
+                if header_samples > 0:
+                    sample_note = f"Captured header signatures: {header_samples}/2."
+                else:
+                    sample_note = f"Captured query signatures: {query_samples}/2."
                 guidance = (
                     "Required onboarding messages captured, but public key recovery needs more signed requests. "
-                    f"Captured query signatures: {query_samples}/2."
+                    + sample_note
                 )
             elif max_signature_len and max_signature_len < 128:
                 guidance = (
@@ -1438,6 +1452,7 @@ class RuntimeState:
                 except Exception:
                     pass
 
+        usable_header_pairs: set[tuple[str, str]] = set()
         header_list = item.get("header_samples")
         if isinstance(header_list, list):
             for sample in header_list:
@@ -1446,7 +1461,9 @@ class RuntimeState:
                 signature_b64 = str(sample.get("signature_b64") or "").strip()
                 if not signature_b64:
                     continue
-                header_samples += 1
+                pair = split_v2_region_sample(sample)
+                if pair is not None:
+                    usable_header_pairs.add(pair)
                 sig_len_raw = str(sample.get("signature_len") or "").strip()
                 sig_len = 0
                 if sig_len_raw.isdigit():
@@ -1458,6 +1475,7 @@ class RuntimeState:
                         sig_len = 0
                 if sig_len > max_signature_len:
                     max_signature_len = sig_len
+        header_samples = len(usable_header_pairs)
 
         recovery = item.get("recovery")
         recovery_state = ""
