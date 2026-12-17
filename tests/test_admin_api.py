@@ -1158,8 +1158,11 @@ def test_admin_status_health_deduplicates_split_runtime_and_inventory_entries(tm
     login = client.post("/admin/api/login", json={"password": "correct horse battery staple"})
     assert login.status_code == 200
 
+    # Issue #222: the store now merges split records that share a did when
+    # the inventory sync assigns the did, so the runtime health already
+    # reports a single vacuum instead of the old two-records display dedup.
     raw_runtime_health = supervisor.runtime_state.health_snapshot()
-    assert len(raw_runtime_health["all_vacuums"]) == 2
+    assert len(raw_runtime_health["all_vacuums"]) == 1
 
     status_payload = client.get("/admin/api/status").json()
     health_vacuums = status_payload["health"]["all_vacuums"]
