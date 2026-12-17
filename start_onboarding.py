@@ -320,16 +320,16 @@ class RemoteOnboardingApi:
         self.base_url = base_url.rstrip("/")
         self.admin_password = admin_password
         self.timeout_seconds = timeout_seconds
-        self._ssl_context = ssl_context
-        self._opener = opener or request.build_opener(request.HTTPCookieProcessor())
+        if opener is not None:
+            self._opener = opener
+        else:
+            handlers = [request.HTTPCookieProcessor()]
+            if ssl_context is not None:
+                handlers.append(request.HTTPSHandler(context=ssl_context))
+            self._opener = request.build_opener(*handlers)
         self._logged_in = False
 
     def _open(self, req: request.Request):
-        if self._ssl_context is not None:
-            try:
-                return self._opener.open(req, timeout=self.timeout_seconds, context=self._ssl_context)
-            except TypeError:
-                pass
         return self._opener.open(req, timeout=self.timeout_seconds)
 
     def login(self) -> None:
