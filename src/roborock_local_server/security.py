@@ -3,12 +3,17 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 import base64
 import hashlib
 import hmac
 import json
+import os
 import secrets
 import time
+
+if TYPE_CHECKING:
+    from .config import AppPaths
 
 
 def _urlsafe_b64encode(data: bytes) -> str:
@@ -95,3 +100,59 @@ class AdminSessionManager:
             return None
         return SessionClaims(issued_at=issued_at, expires_at=expires_at)
 
+
+
+def restrict_runtime_file_modes() -> None:
+    """Create the server's state, credential, and trace files readable only by this user.
+
+    Mirrors the onboarding wizard's ``umask 077`` (roborock_onboard.sh) so files the
+    server writes while running -- runtime_credentials.json, protocol_auth_sessions.json,
+    device_key_state.json and the decompiled_*.jsonl traces -- stay private however the
+    process was launched.  On Windows the POSIX mode has no meaning, so it is skipped.
+    """
+    import os
+
+    if os.name != "nt":
+        os.umask(0o077)
+
+
+def harden_existing_runtime_files(paths: "AppPaths") -> None:
+    """Tighten modes on sensitive files and directories left by earlier installs.
+
+    ``restrict_runtime_file_modes`` covers everything this process creates from
+    here on, but files written by an older version keep their old mode across an
+    upgrade: ``Path.write_text`` truncates in place, so ``runtime_credentials.json``
+    and friends stay world-readable forever. This walks the known locations once
+    at startup and chmods what exists. On Windows the POSIX mode has no meaning,
+    so it is skipped.
+    """
+    if os.name != "nt":
+        for directory in (paths.runtime_dir, paths.state_dir, paths.acme_dir):
+            try:
+                os.chmod(directory, 0o700)
+            except FileNotFoundError:
+                continue
+
+        sensitive_files = [
+            paths.runtime_credentials_path,
+            paths.protocol_auth_sessions_path,
+            paths.device_key_state_path,
+            paths.inventory_path,
+            paths.cloud_snapshot_path,
+            paths.cloudflare_token_file,
+            paths.acme_eab_kid_file,
+            paths.acme_eab_hmac_key_file,
+            paths.key_file,
+        ]
+        # The decompiled traces rotate and grow backups next to the live files.
+        for jsonl in (paths.http_jsonl_path, paths.mqtt_jsonl_path):
+            try:
+                sensitive_files.extend(jsonl.parent.glob(jsonl.name + "*"))
+            except OSError:
+                continue
+
+        for path in sensitive_files:
+            try:
+                os.chmod(path, 0o600)
+            except FileNotFoundError:
+                continue

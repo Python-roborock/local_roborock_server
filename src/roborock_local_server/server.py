@@ -81,7 +81,12 @@ from https_server.routes.auth.service import (
 )
 from .bundled_backend.shared.device_snapshot_store import DeviceSnapshotStore, is_mower_model
 from .bundled_backend.shared.zone_ranges_store import ZoneRangesStore
-from .security import AdminSessionManager, verify_password
+from .security import (
+    AdminSessionManager,
+    harden_existing_runtime_files,
+    restrict_runtime_file_modes,
+    verify_password,
+)
 
 
 ALL_HTTP_METHODS = ("GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS")
@@ -2484,8 +2489,10 @@ class ReleaseSupervisor:
 
 
 async def run_server(*, config_file: Path, enable_standalone_admin: bool = True) -> int:
+    restrict_runtime_file_modes()
     config = load_config(config_file)
     paths = resolve_paths(config_file, config)
+    harden_existing_runtime_files(paths)
     supervisor = ReleaseSupervisor(
         config=config,
         paths=paths,
