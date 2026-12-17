@@ -50,6 +50,34 @@ When your certificate tool renews the certificate, the server picks it up on its
   ```
 - If you mount certificate files from elsewhere on the host, mount the folder, not the individual files. Otherwise the container may never see the renewed files.
 
+### A second certificate for another name
+
+The robot reaches the server under a second name for some requests: the stack name without `api-`, for its Matter
+key (see [Matter](matter.md)) and the camera. A wildcard certificate covers both names. If your CA issues only one
+name per certificate (the free Actalis account does), get a second certificate for that name and list it in
+`extra_certs`:
+
+```toml
+[tls]
+mode = "provided"
+cert_file = "/data/certs/fullchain.pem"
+key_file = "/data/certs/privkey.pem"
+extra_certs = [
+  { cert_file = "/data/certs/vac.example.com.crt", key_file = "/data/certs/vac.example.com.key" },
+]
+```
+
+The HTTPS and MQTT listeners serve an extra certificate to a client that asks for one of its names (TLS SNI), and the
+main certificate to everyone else. A client that sends no server name always gets the main certificate, so a wildcard
+main certificate is still the option that covers every client.
+
+Renewed extra certificates are picked up like the main one. `extra_certs` works with `mode = "cloudflare_acme"` too, but
+the server never issues or renews extra certificates itself. The files must exist when the server starts. If one goes
+missing later, the server logs a warning and keeps the extra certificates it has loaded.
+
+`extra_certs` needs a `config.toml` you write yourself. The Home Assistant add-on generates its config from the add-on
+options, which have no field for it.
+
 ## Related Docs
 
 - [Installation](installation.md)
