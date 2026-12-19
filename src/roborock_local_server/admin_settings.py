@@ -129,6 +129,10 @@ class AdminSettingsStore:
 
     def _sync_directory(self) -> None:
         """Flush the rename to disk, so that a power failure cannot undo it."""
+        if os.name == "nt":
+            # Windows cannot open a directory with os.open, so flushing the
+            # rename is left to the file system there.
+            return
         descriptor = os.open(self._path.parent, os.O_RDONLY)
         try:
             os.fsync(descriptor)

@@ -83,7 +83,28 @@ def test_rename_is_flushed_to_disk(tmp_path: Path, monkeypatch) -> None:
         "new_connections_enabled", False, config_value=True
     )
 
-    assert events == ["fsync", "replace", "fsync"]
+    # The directory is not synced on Windows; see test_directory_sync_is_skipped_on_windows.
+    assert events == (["fsync", "replace"] if os.name == "nt" else ["fsync", "replace", "fsync"])
+
+
+def test_directory_sync_is_skipped_on_windows(tmp_path: Path, monkeypatch) -> None:
+    store = AdminSettingsStore(tmp_path / "admin_settings.json", CONFIG_DEFAULTS)
+
+    def refuse_directory(path, flags, *args, **kwargs):
+        raise PermissionError(13, "Permission denied", str(path))
+
+    # Only the helper runs while os.name is patched: pathlib picks its
+    # Windows flavour from os.name, so the rest of the store cannot run here.
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "open", refuse_directory)
+        patch.setattr(os, "name", "nt")
+        store._sync_directory()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "open", refuse_directory)
+        patch.setattr(os, "name", "posix")
+        with pytest.raises(PermissionError):
+            store._sync_directory()
 
 
 def test_failed_directory_sync_keeps_memory_and_file_in_step(tmp_path: Path, monkeypatch) -> None:
