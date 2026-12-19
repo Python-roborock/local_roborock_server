@@ -1,13 +1,17 @@
 from __future__ import annotations
 
+import logging
 import re
 from typing import Any
 
 from shared.context import ServerContext
 from shared.http_helpers import wrap_response
+from shared.routine_runner import RoutineExecutionError
 
 from .service import delete_scene, execute_scene, update_scene_name, update_scene_param
 
+
+_LOGGER = logging.getLogger(__name__)
 
 _SCENE_ITEM_RE = re.compile(r"/user/scene/(\d+)/(execute|name|param)")
 
@@ -34,7 +38,18 @@ def build_execute(
     clean_path: str,
 ) -> dict[str, Any]:
     scene_id = _scene_id_from_path(clean_path)
-    return wrap_response(execute_scene(ctx, scene_id))
+    # Clients (python-roborock, the app) expect the JSON envelope and check "success";
+    # an escaping exception becomes Starlette's text/plain 500 and leaves no trace in api_server.log.
+    logger = ctx.loggers.get("api", _LOGGER)
+    try:
+        return wrap_response(execute_scene(ctx, scene_id))
+    except RoutineExecutionError as exc:
+        logger.warning("Scene %s execute rejected: %s", scene_id, exc)
+        message = str(exc)
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("Scene %s execute failed", scene_id)
+        message = f"scene execute failed: {type(exc).__name__}"
+    return {"success": False, "code": 500, "msg": message, "data": None, "result": None}
 
 
 def match_put_name(path: str, method: str = "GET") -> bool:
