@@ -25,6 +25,7 @@ import uvicorn
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 from . import __version__
+from .admin_settings import AdminSettingsStore
 from .certs import CertificateManager, certificate_expiry_unix_seconds
 from .metrics import (
     MetricsDeviceRow,
@@ -401,6 +402,13 @@ class ReleaseSupervisor:
         self._stop_event = asyncio.Event()
 
         self.certificate_manager = CertificateManager(config=config, paths=paths)
+        self.admin_settings = AdminSettingsStore(
+            paths.state_dir / "admin_settings.json",
+            config_values={
+                "protocol_auth_enabled": config.admin.protocol_auth_enabled,
+                "new_connections_enabled": config.admin.new_connections_enabled,
+            },
+        )
         self.session_manager = AdminSessionManager(
             secret=config.admin.session_secret,
             ttl_seconds=config.admin.session_ttl_seconds,
@@ -616,10 +624,10 @@ class ReleaseSupervisor:
         return request.url.scheme == "https"
 
     def protocol_auth_enabled(self) -> bool:
-        return bool(self.config.admin.protocol_auth_enabled)
+        return self.admin_settings.effective("protocol_auth_enabled", self.config.admin.protocol_auth_enabled)
 
     def new_connections_enabled(self) -> bool:
-        return bool(self.config.admin.new_connections_enabled)
+        return self.admin_settings.effective("new_connections_enabled", self.config.admin.new_connections_enabled)
 
     def _protocol_login_email(self) -> str:
         return str(self.config.admin.protocol_login_email or "").strip()
@@ -1756,58 +1764,20 @@ class ReleaseSupervisor:
             "pending_device_mqtt_recovery": self._pending_device_mqtt_recovery_payload(),
         }
 
-    def _rewrite_admin_bool_setting(self, *, key: str, value: bool) -> None:
-        config_path = self.paths.config_file
-        lines = config_path.read_text(encoding="utf-8").splitlines()
-        rendered_value = "true" if value else "false"
-        output: list[str] = []
-        in_admin_section = False
-        admin_section_found = False
-        updated = False
-
-        for line in lines:
-            stripped = line.strip()
-            is_section = stripped.startswith("[") and stripped.endswith("]")
-            if is_section and in_admin_section and not updated:
-                output.append(f"{key} = {rendered_value}")
-                updated = True
-            if stripped == "[admin]":
-                admin_section_found = True
-                in_admin_section = True
-            elif is_section:
-                in_admin_section = False
-            if in_admin_section:
-                is_comment = stripped.startswith(("#", ";"))
-                if not is_comment and "=" in line:
-                    existing_key, _existing_value = line.split("=", 1)
-                    if existing_key.strip() == key:
-                        indent = line[: len(line) - len(line.lstrip())]
-                        output.append(f"{indent}{key} = {rendered_value}")
-                        updated = True
-                        continue
-            output.append(line)
-
-        if admin_section_found and in_admin_section and not updated:
-            output.append(f"{key} = {rendered_value}")
-            updated = True
-
-        if not admin_section_found:
-            if output and output[-1].strip():
-                output.append("")
-            output.extend(["[admin]", f"{key} = {rendered_value}"])
-
-        config_path.write_text("\n".join(output) + "\n", encoding="utf-8")
-
     def set_protocol_auth_enabled(self, enabled: bool) -> dict[str, Any]:
-        normalized_enabled = bool(enabled)
-        self._rewrite_admin_bool_setting(key="protocol_auth_enabled", value=normalized_enabled)
-        self.config = load_config(self.paths.config_file)
+        self.admin_settings.set(
+            "protocol_auth_enabled",
+            bool(enabled),
+            config_value=self.config.admin.protocol_auth_enabled,
+        )
         return self._auth_payload()
 
     def set_new_connections_enabled(self, enabled: bool) -> dict[str, Any]:
-        normalized_enabled = bool(enabled)
-        self._rewrite_admin_bool_setting(key="new_connections_enabled", value=normalized_enabled)
-        self.config = load_config(self.paths.config_file)
+        self.admin_settings.set(
+            "new_connections_enabled",
+            bool(enabled),
+            config_value=self.config.admin.new_connections_enabled,
+        )
         return self._auth_payload()
 
     def remove_protocol_session(self, *, hawk_id: str, hawk_session: str) -> bool:
@@ -2200,8 +2170,8 @@ class ReleaseSupervisor:
             version=__version__,
             services=[dict(item) for item in (health.get("services") or []) if isinstance(item, dict)],
             active_mqtt_connections=int(health.get("active_mqtt_connections") or 0),
-            new_connections_enabled=bool(self.config.admin.new_connections_enabled),
-            protocol_auth_enabled=bool(self.config.admin.protocol_auth_enabled),
+            new_connections_enabled=self.new_connections_enabled(),
+            protocol_auth_enabled=self.protocol_auth_enabled(),
             devices_pending_mqtt_recovery=len(self.runtime_credentials.recovery_pending_devices()),
             tls_certificate_expiry_timestamp_seconds=tls_expiry,
             devices=devices,

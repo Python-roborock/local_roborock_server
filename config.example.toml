@@ -52,6 +52,12 @@ acme_server = "zerossl"
 password_hash = "pbkdf2_sha256$600000$replace_me$replace_me"
 session_secret = "replace-with-at-least-24-random-characters"
 session_ttl_seconds = 86400
+# The next two settings are only the defaults: switching them in the admin
+# dashboard saves the change in <data_dir>/state/admin_settings.json and leaves
+# this file alone. A dashboard change stays in effect, also across restarts,
+# until you change the value here to a different one. Setting it here to the
+# value it already has does not undo it. To go back to the values in this
+# file, stop the server, delete state/admin_settings.json, and start it again.
 protocol_auth_enabled = true
 new_connections_enabled = true
 # Home Assistant/app logins use this email plus a local 6-digit PIN entered as the "code".
