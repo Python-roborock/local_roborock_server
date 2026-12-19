@@ -342,21 +342,40 @@ def _load_local_sync_secret() -> str:
     admin = parsed.get("admin")
     if not isinstance(admin, dict):
         return ""
+    # Read like the server does, so that an unquoted value such as 0 or false
+    # still counts as set.
+    inline_secret = str(admin.get("session_secret", "")).strip()
     secret_file = str(admin.get("session_secret_file") or "").strip()
     if not secret_file:
-        return str(admin.get("session_secret") or "").strip()
+        return inline_secret
+    if inline_secret:
+        # The server refuses to start with both set, so do not guess which one it would use.
+        print(
+            "[SYNC] admin.session_secret and admin.session_secret_file are both set; sync disabled",
+            file=sys.stderr,
+        )
+        return ""
     # A relative path is resolved against the directory of the config file,
     # after following symbolic links, in the same way as the server does it.
     secret_path = os.path.join(os.path.dirname(os.path.realpath(config_path)), secret_file)
     try:
         with open(secret_path, encoding="utf-8") as handle:
-            return handle.read().strip()
+            secret = handle.read().strip()
+    except UnicodeDecodeError:
+        print(
+            f"[SYNC] admin.session_secret_file {secret_path} is not valid UTF-8; sync disabled",
+            file=sys.stderr,
+        )
+        return ""
     except OSError as exc:
         print(
             f"[SYNC] could not read admin.session_secret_file {secret_path}: {exc.strerror}",
             file=sys.stderr,
         )
         return ""
+    if not secret:
+        print(f"[SYNC] admin.session_secret_file {secret_path} is empty; sync disabled", file=sys.stderr)
+    return secret
 
 
 def load(loader) -> None:

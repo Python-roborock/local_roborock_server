@@ -1,3 +1,4 @@
+import traceback
 from pathlib import Path
 
 import pytest
@@ -668,6 +669,20 @@ def test_secret_file_reports_missing_and_empty_files(tmp_path):
     (tmp_path / "session_secret").write_text("\n", encoding="utf-8")
     with pytest.raises(ValueError, match="admin.session_secret_file is empty"):
         load_config(path)
+
+
+def test_secret_file_that_is_not_utf8_is_reported_without_its_contents(tmp_path):
+    path = write_release_config(tmp_path)
+    _move_inline_secret_to_file(path, "session_secret", "session_secret")
+    (tmp_path / "session_secret").write_bytes(b"\xff" + b"s" * 31)
+
+    with pytest.raises(ValueError, match="admin.session_secret_file is not valid UTF-8") as excinfo:
+        load_config(path)
+
+    # No chained decode error, whose message would show the offending byte and its position.
+    assert excinfo.value.__cause__ is None
+    assert excinfo.value.__suppress_context__
+    assert "0xff" not in "".join(traceback.format_exception(excinfo.value))
 
 
 def test_inline_numeric_secret_keeps_its_value(tmp_path):

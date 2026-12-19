@@ -111,6 +111,8 @@ If your model already has certificate notes on the tested-vacuums page, follow t
 
    It then writes `config.toml`, generates `admin.password_hash` and `admin.session_secret`, and if you chose Cloudflare it also writes `secrets/cloudflare_token`. If you also chose `acme_server = actalis`, it writes `secrets/acme_eab_kid` and `secrets/acme_eab_hmac_key`.
 
+   To keep secrets out of `config.toml`, for example with Docker secrets, replace a value with the same key plus `_file` and the path of a file that holds it: `session_secret_file = "/run/secrets/session_secret"` in place of `session_secret = "..."`. This works for `admin.password_hash`, `admin.session_secret`, `admin.protocol_login_pin_hash`, `turn.password`, `network.localkey` and `network.mqtt_password`. A relative path is resolved against the directory of `config.toml`. Set either the value or the file, not both. See `config.example.toml`.
+
 4. If you chose external MQTT, fill in `broker.host` in `config.toml` before starting the stack. See [Custom MQTT](custom_mqtt.md).
 
 5. If you skipped Cloudflare, put your certificate files in `data/certs/fullchain.pem` and `data/certs/privkey.pem` (relative to the repository root on the host, which maps to `/data/certs/` inside the container). This is the path to use when your vacuum works better with a certificate chain you manage yourself. See [Custom certificate management](custom_cert_management.md).

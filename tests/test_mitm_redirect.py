@@ -303,6 +303,46 @@ def test_unreadable_session_secret_file_is_reported(monkeypatch, tmp_path, capsy
     assert "could not read admin.session_secret_file" in capsys.readouterr().err
 
 
+def test_session_secret_file_that_is_not_utf8_is_reported_without_its_contents(
+    monkeypatch, tmp_path, capsys
+) -> None:
+    mitm_redirect = _load_mitm_redirect(monkeypatch)
+    monkeypatch.setattr(mitm_redirect, "SCRIPT_DIR", str(tmp_path))
+    (tmp_path / "session_secret").write_bytes(b"\xff" + b"s" * 31)
+    (tmp_path / "config.toml").write_text('[admin]\nsession_secret_file = "session_secret"\n', encoding="utf-8")
+
+    assert mitm_redirect._load_local_sync_secret() == ""
+    err = capsys.readouterr().err
+    assert "is not valid UTF-8; sync disabled" in err
+    assert "0xff" not in err
+
+
+def test_empty_session_secret_file_is_reported(monkeypatch, tmp_path, capsys) -> None:
+    mitm_redirect = _load_mitm_redirect(monkeypatch)
+    monkeypatch.setattr(mitm_redirect, "SCRIPT_DIR", str(tmp_path))
+    (tmp_path / "session_secret").write_text("\n", encoding="utf-8")
+    (tmp_path / "config.toml").write_text('[admin]\nsession_secret_file = "session_secret"\n', encoding="utf-8")
+
+    assert mitm_redirect._load_local_sync_secret() == ""
+    assert "is empty; sync disabled" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("inline_value", ['"inline-secret"', "0", "false"])
+def test_session_secret_and_session_secret_file_together_disable_sync(
+    monkeypatch, tmp_path, capsys, inline_value
+) -> None:
+    mitm_redirect = _load_mitm_redirect(monkeypatch)
+    monkeypatch.setattr(mitm_redirect, "SCRIPT_DIR", str(tmp_path))
+    (tmp_path / "session_secret").write_text("file-secret\n", encoding="utf-8")
+    (tmp_path / "config.toml").write_text(
+        f'[admin]\nsession_secret = {inline_value}\nsession_secret_file = "session_secret"\n',
+        encoding="utf-8",
+    )
+
+    assert mitm_redirect._load_local_sync_secret() == ""
+    assert "are both set; sync disabled" in capsys.readouterr().err
+
+
 def test_session_secret_file_is_relative_to_the_symlinked_config_target(monkeypatch, tmp_path) -> None:
     mitm_redirect = _load_mitm_redirect(monkeypatch)
     script_dir = tmp_path / "script"

@@ -313,6 +313,9 @@ def _secret_value(section: dict[str, object], key: str, field_name: str, config_
         secret_path = config_root / secret_path
     try:
         secret = secret_path.read_text(encoding="utf-8").strip()
+    except UnicodeDecodeError:
+        # Raised without chaining: the decode error would print the offending byte of the secret.
+        raise ValueError(f"{field_name}_file is not valid UTF-8: {secret_path}") from None
     except OSError as exc:
         raise ValueError(f"{field_name}_file could not be read: {secret_path} ({exc.strerror})") from exc
     if not secret:
