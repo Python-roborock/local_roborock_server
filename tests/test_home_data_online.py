@@ -597,3 +597,134 @@ def test_home_data_uses_firmware_version_reported_by_onboarded_device(tmp_path: 
         "1103844865396": "02.44.86",
         "6HL2zfniaoYYV01CkVuhkO": "02.16.12",
     }
+
+
+def test_home_data_does_not_mark_offline_devices_online_from_app_mqtt_requests(tmp_path: Path) -> None:
+    """App/HA clients publish rr/m/i/.../<duid> requests to offline vacuums too.
+
+    That traffic must not make an offline vacuum (or a received/shared one) report
+    ``online: true``; only the vacuum's own rr/d/i/<did>/... traffic counts.
+    """
+    config_file = write_release_config(tmp_path)
+    config = load_config(config_file)
+    paths = resolve_paths(config_file, config)
+
+    paths.runtime_dir.mkdir(parents=True, exist_ok=True)
+    paths.state_dir.mkdir(parents=True, exist_ok=True)
+    paths.inventory_path.write_text(
+        json.dumps(
+            {
+                "home": {"id": 1233716, "name": "My Home"},
+                "devices": [
+                    {
+                        "duid": "1dzp2UMXIAhnJIyoK9bCKT",
+                        "name": "Q7",
+                        "model": "roborock.vacuum.sc05",
+                        "product_id": "q7-product",
+                        "local_key": "q7localkey123456",
+                        "online": False,
+                    },
+                    {
+                        "duid": "6HL2zfniaoYYV01CkVuhkO",
+                        "name": "Roborock Qrevo MaxV 2",
+                        "model": "roborock.vacuum.a87",
+                        "product_id": "5gUei3OIJIXVD3eD85Balg",
+                        "local_key": "xPd5Dr8CGGqtdDlH",
+                        "online": False,
+                    },
+                ],
+                "received_devices": [
+                    {
+                        "duid": "1OVJHS7cL6XxkYkoOGr2Hw",
+                        "name": "S7",
+                        "model": "roborock.vacuum.a15",
+                        "product_id": "1YYW18rpgyAJTISwb1NM91",
+                        "local_key": "GTWJJAA457z43dur",
+                        "online": False,
+                    }
+                ],
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    _seed_cloud_snapshot(paths.cloud_snapshot_path, {"id": 1233716, "name": "My Home"})
+    paths.runtime_credentials_path.write_text(
+        json.dumps(
+            {
+                "schema_version": 2,
+                "devices": [
+                    {"did": "1103833856260", "duid": "1dzp2UMXIAhnJIyoK9bCKT", "model": "roborock.vacuum.sc05"},
+                    {
+                        "did": "1103821560705",
+                        "duid": "6HL2zfniaoYYV01CkVuhkO",
+                        "model": "roborock.vacuum.a87",
+                        "device_mqtt_usr": "c25b14ceac358d2a",
+                    },
+                    {"did": "1103811971559", "duid": "1OVJHS7cL6XxkYkoOGr2Hw", "model": "roborock.vacuum.a15"},
+                ],
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    supervisor = ReleaseSupervisor(config=config, paths=paths)
+    supervisor.refresh_inventory_state()
+    runtime = supervisor.runtime_state
+    # The a87 is connected and publishing on its own device topic.
+    runtime.record_mqtt_connection(conn_id="a87", client_ip="192.168.20.250", client_port=1883)
+    runtime.record_mqtt_message(
+        conn_id="a87",
+        direction="c2b",
+        topic="rr/d/i/1103821560705/c25b14ceac358d2a",
+        payload_preview="{}",
+    )
+    # Home Assistant / the app keeps polling the offline Q7 and S7 over MQTT.
+    runtime.record_mqtt_connection(conn_id="ha", client_ip="192.168.20.199", client_port=1883)
+    for duid in ("1dzp2UMXIAhnJIyoK9bCKT", "1OVJHS7cL6XxkYkoOGr2Hw", "6HL2zfniaoYYV01CkVuhkO"):
+        runtime.record_mqtt_message(
+            conn_id="ha",
+            direction="c2b",
+            topic=f"rr/m/i/hawk-user-123/3110ba68/{duid}",
+            payload_preview="{}",
+        )
+
+    client = TestClient(supervisor.app)
+    for path in ("/v3/user/homes/1233716", "/v2/user/homes/1233716"):
+        response = client.get(path, headers=_hawk_headers(paths.cloud_snapshot_path, path))
+        assert response.status_code == 200
+        home_data = response.json()["data"]
+        online = {
+            device["name"]: device["online"]
+            for device in [*home_data["devices"], *home_data.get("receivedDevices", [])]
+        }
+        assert online == {"Q7": False, "Roborock Qrevo MaxV 2": True, "S7": False}, path
+
+    detail_path = "/user/devices/1dzp2UMXIAhnJIyoK9bCKT"
+    detail = client.get(detail_path, headers=_hawk_headers(paths.cloud_snapshot_path, detail_path))
+    assert detail.status_code == 200
+    assert detail.json()["data"]["online"] is False
+
+    # Once the a87 drops off (and its 180 s grace window has passed), the app's
+    # continued polling must not bring it, or anything else, back online.
+    runtime.record_mqtt_disconnect(conn_id="a87")
+    runtime._vacuums["1103821560705"]["last_mqtt_at"] = "2026-01-01T00:00:00+00:00"
+    for duid in ("1dzp2UMXIAhnJIyoK9bCKT", "1OVJHS7cL6XxkYkoOGr2Hw", "6HL2zfniaoYYV01CkVuhkO"):
+        runtime.record_mqtt_message(
+            conn_id="ha",
+            direction="c2b",
+            topic=f"rr/m/i/hawk-user-123/3110ba68/{duid}",
+            payload_preview="{}",
+        )
+    assert not any(vac["connected"] for vac in runtime.vacuum_snapshot())
+
+
+def test_runtime_state_marks_vacuum_connected_on_device_credential_login(tmp_path: Path) -> None:
+    from roborock_local_server.bundled_backend.shared.runtime_state import RuntimeState
+
+    state = RuntimeState(log_dir=tmp_path, key_state_file=None)
+    state.record_mqtt_connection(conn_id="dev", client_ip="192.168.20.250", client_port=1883)
+    state.record_device_mqtt_login(conn_id="dev", did="1103821560705")
+    snapshot = state.vacuum_snapshot()
+    assert [(vac["did"], vac["connected"]) for vac in snapshot] == [("1103821560705", True)]

@@ -245,3 +245,25 @@ def test_topic_bridge_handles_runtime_credentials_malformed_devices(tmp_path) ->
 
     assert bridge._duid_to_did == {"d1": "123"}
 
+
+
+def test_topic_bridge_routes_b01_device_topics_keyed_by_duid() -> None:
+    # Q7 (B01) robots publish on rr/d/o/<duid>/..., not rr/d/o/<did>/...
+    bridge = MqttTopicBridge(
+        host="127.0.0.1",
+        port=1883,
+        logger=logging.getLogger("test.topic_bridge.b01"),
+    )
+    q7_cloud = CloudTopicKey(rriot_u="cloud-user", mqtt_username="cloud-mqtt-user", duid="q7-duid")
+    q7_device = DeviceTopicKey(did="q7-duid", mqtt_usr="q7-mqtt-user")
+    other_device = DeviceTopicKey(did="1103821560705", mqtt_usr="other-mqtt-user")
+    bridge._duid_to_did = {"q7-duid": "123456789"}
+    bridge._last_duid_map_refresh_monotonic = float("inf")
+    bridge._remember_device_seen(q7_device)
+    bridge._remember_device_seen(other_device)
+
+    assert bridge._resolve_device_for_cloud(q7_cloud) == q7_device
+    bridge._m_to_d[q7_cloud] = q7_device
+    bridge._refresh_duid_to_did_map()
+    assert bridge._m_to_d[q7_cloud] == q7_device
+    assert bridge._resolve_cloud_for_device(q7_device) == q7_cloud

@@ -558,6 +558,12 @@ def onboard_once(config: GuidedOnboardingConfig, output: TextIO = sys.stdout, *,
             output.write(f"WIFI_RESP_CMD={parse_cmd(wifi_resp)}\n")
             output.write(f"WIFI_RESP_HEX={wifi_resp.hex()[:800]}\n")
         return True
+    except OSError as exc:
+        output.write(
+            f"Network error sending to {CFGWIFI_HOST}:{CFGWIFI_PORT}: {exc}. "
+            "This machine is not on the vacuum Wi-Fi yet. Join the vacuum hotspot, then retry.\n"
+        )
+        return False
     finally:
         sock.close()
 
