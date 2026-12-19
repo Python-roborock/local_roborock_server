@@ -276,3 +276,83 @@ def test_host_only_local_api_still_defaults_to_555(monkeypatch) -> None:
 
     assert (host, port) == ("api-rr.example.com", 555)
     assert env_authority == "api-rr.example.com:555"
+
+
+def test_local_sync_secret_is_read_from_session_secret_file(monkeypatch, tmp_path) -> None:
+    mitm_redirect = _load_mitm_redirect(monkeypatch)
+    monkeypatch.setattr(mitm_redirect, "SCRIPT_DIR", str(tmp_path))
+    (tmp_path / "secrets").mkdir()
+    (tmp_path / "secrets" / "session_secret").write_text("file-secret\n", encoding="utf-8")
+    (tmp_path / "config.toml").write_text(
+        '[admin]\nsession_secret_file = "secrets/session_secret"\n',
+        encoding="utf-8",
+    )
+
+    assert mitm_redirect._load_local_sync_secret() == "file-secret"
+
+
+def test_unreadable_session_secret_file_is_reported(monkeypatch, tmp_path, capsys) -> None:
+    mitm_redirect = _load_mitm_redirect(monkeypatch)
+    monkeypatch.setattr(mitm_redirect, "SCRIPT_DIR", str(tmp_path))
+    (tmp_path / "config.toml").write_text(
+        '[admin]\nsession_secret_file = "missing"\n',
+        encoding="utf-8",
+    )
+
+    assert mitm_redirect._load_local_sync_secret() == ""
+    assert "could not read admin.session_secret_file" in capsys.readouterr().err
+
+
+def test_session_secret_file_that_is_not_utf8_is_reported_without_its_contents(
+    monkeypatch, tmp_path, capsys
+) -> None:
+    mitm_redirect = _load_mitm_redirect(monkeypatch)
+    monkeypatch.setattr(mitm_redirect, "SCRIPT_DIR", str(tmp_path))
+    (tmp_path / "session_secret").write_bytes(b"\xff" + b"s" * 31)
+    (tmp_path / "config.toml").write_text('[admin]\nsession_secret_file = "session_secret"\n', encoding="utf-8")
+
+    assert mitm_redirect._load_local_sync_secret() == ""
+    err = capsys.readouterr().err
+    assert "is not valid UTF-8; sync disabled" in err
+    assert "0xff" not in err
+
+
+def test_empty_session_secret_file_is_reported(monkeypatch, tmp_path, capsys) -> None:
+    mitm_redirect = _load_mitm_redirect(monkeypatch)
+    monkeypatch.setattr(mitm_redirect, "SCRIPT_DIR", str(tmp_path))
+    (tmp_path / "session_secret").write_text("\n", encoding="utf-8")
+    (tmp_path / "config.toml").write_text('[admin]\nsession_secret_file = "session_secret"\n', encoding="utf-8")
+
+    assert mitm_redirect._load_local_sync_secret() == ""
+    assert "is empty; sync disabled" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("inline_value", ['"inline-secret"', "0", "false"])
+def test_session_secret_and_session_secret_file_together_disable_sync(
+    monkeypatch, tmp_path, capsys, inline_value
+) -> None:
+    mitm_redirect = _load_mitm_redirect(monkeypatch)
+    monkeypatch.setattr(mitm_redirect, "SCRIPT_DIR", str(tmp_path))
+    (tmp_path / "session_secret").write_text("file-secret\n", encoding="utf-8")
+    (tmp_path / "config.toml").write_text(
+        f'[admin]\nsession_secret = {inline_value}\nsession_secret_file = "session_secret"\n',
+        encoding="utf-8",
+    )
+
+    assert mitm_redirect._load_local_sync_secret() == ""
+    assert "are both set; sync disabled" in capsys.readouterr().err
+
+
+def test_session_secret_file_is_relative_to_the_symlinked_config_target(monkeypatch, tmp_path) -> None:
+    mitm_redirect = _load_mitm_redirect(monkeypatch)
+    script_dir = tmp_path / "script"
+    config_dir = tmp_path / "config"
+    script_dir.mkdir()
+    config_dir.mkdir()
+    (config_dir / "session_secret").write_text("target-secret\n", encoding="utf-8")
+    (script_dir / "session_secret").write_text("wrong-secret\n", encoding="utf-8")
+    (config_dir / "config.toml").write_text('[admin]\nsession_secret_file = "session_secret"\n', encoding="utf-8")
+    (script_dir / "config.toml").symlink_to(config_dir / "config.toml")
+    monkeypatch.setattr(mitm_redirect, "SCRIPT_DIR", str(script_dir))
+
+    assert mitm_redirect._load_local_sync_secret() == "target-secret"
