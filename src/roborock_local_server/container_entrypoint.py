@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import shutil
 import sys
 
 from .env_config import has_env_config, patch_config_from_env, plan_config_patch, write_config_from_env
@@ -35,6 +36,17 @@ def _report_ignored_env(config_path: Path) -> None:
         print(f"config.toml (mounted, not changed): {change}", file=sys.stderr)
 
 
+def _copy_b01_devices(addon_config_dir: Path, state_dir: Path) -> None:
+    """Copy b01_devices.json from the add-on's config folder, where users can edit it."""
+    source = addon_config_dir / "b01_devices.json"
+    if not source.is_file():
+        return
+    state_dir.mkdir(parents=True, exist_ok=True)
+    target = state_dir / "b01_devices.json"
+    shutil.copyfile(source, target)
+    os.chmod(target, 0o600)
+
+
 def _run_entrypoint(*, compose_config: Path, data_config: Path, addon_options: Path) -> None:
     if compose_config.exists():
         _report_ignored_env(compose_config)
@@ -46,6 +58,7 @@ def _run_entrypoint(*, compose_config: Path, data_config: Path, addon_options: P
             options_path=addon_options,
             config_path=data_config,
         )
+        _copy_b01_devices(Path("/config"), data_config.parent / "state")
         _exec_server(data_config)
         return
 

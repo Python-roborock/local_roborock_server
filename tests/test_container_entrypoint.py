@@ -226,3 +226,16 @@ def test_a_mounted_config_is_never_written_but_the_ignored_variable_is_reported(
 
     assert compose_config.read_text(encoding="utf-8") == "[network]\nhttps_port = 555\n"
     assert "mounted, not changed" in capsys.readouterr().err
+
+
+
+def test_copy_b01_devices_from_addon_config(tmp_path: Path) -> None:
+    addon_config = tmp_path / "config"
+    state_dir = tmp_path / "data" / "state"
+    container_entrypoint._copy_b01_devices(addon_config, state_dir)
+    assert not (state_dir / "b01_devices.json").exists()
+
+    addon_config.mkdir()
+    (addon_config / "b01_devices.json").write_text('{"devices": {}}', encoding="utf-8")
+    container_entrypoint._copy_b01_devices(addon_config, state_dir)
+    assert (state_dir / "b01_devices.json").read_text(encoding="utf-8") == '{"devices": {}}'

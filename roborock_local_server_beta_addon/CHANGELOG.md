@@ -1,5 +1,7 @@
 # Changelog
 
+Beta is currently unused. Use **Roborock Local Server** for the stable `1.3.0` release.
+
 ## 1.3.0-rc2
 
 Replaces `1.3.0-rc1`, whose release build failed, so no rc1 image was published. Includes everything listed under `1.3.0-rc1`, plus:

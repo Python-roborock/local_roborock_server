@@ -112,6 +112,31 @@ class MatterConfig:
     key_proxy: bool = False
 
 
+# /metrics shares the protocol listener, which may be internet-facing, and failed
+# attempts are not throttled; use the same floor as admin.session_secret.
+METRICS_BEARER_TOKEN_MIN_LENGTH = 24
+
+
+@dataclass(frozen=True)
+class MetricsConfig:
+    """Optional Prometheus text exposition on GET /metrics."""
+
+    enabled: bool = False
+    bearer_token: str = ""
+    bearer_token_file: str = ""
+
+
+@dataclass(frozen=True)
+class OtaConfig:
+    """Firmware installs from the official app's Update button; off until the owner opts in."""
+
+    enable_install: bool = False
+    # Installing a catalog version other than the cloud's offer, older ones included; proven on one model only.
+    allow_downgrade: bool = False
+    # Keeps the package files of the versions before and after an install in the cache, for a quick reinstall.
+    keep_previous_package: bool = False
+
+
 @dataclass(frozen=True)
 class AppConfig:
     network: NetworkConfig
@@ -122,6 +147,8 @@ class AppConfig:
     turn: TurnConfig = TurnConfig()
     logging: LoggingConfig = LoggingConfig()
     matter: MatterConfig = MatterConfig()
+    ota: OtaConfig = OtaConfig()
+    metrics: MetricsConfig = MetricsConfig()
 
 
 @dataclass(frozen=True)
@@ -143,6 +170,7 @@ class AppPaths:
     cloudflare_token_file: Path
     acme_eab_kid_file: Path
     acme_eab_hmac_key_file: Path
+    metrics_bearer_token_file: Path
     cert_file: Path
     key_file: Path
 
@@ -262,6 +290,16 @@ def _as_bool(value: object, default: bool) -> bool:
 def _matter_key_proxy_enabled(from_file: bool) -> bool:
     """The env var wins when set, so the proxy can also be switched on for a config.toml that already exists."""
     override = os.environ.get("ROBOROCK_SERVER_MATTER_KEY_PROXY", "").strip().lower()
+    if override in {"1", "true", "yes", "on"}:
+        return True
+    if override in {"0", "false", "no", "off"}:
+        return False
+    return from_file
+
+
+def _ota_install_enabled(from_file: bool) -> bool:
+    """The env var wins when set, so installs can also be switched on for a config.toml that already exists."""
+    override = os.environ.get("ROBOROCK_SERVER_OTA_ENABLE_INSTALL", "").strip().lower()
     if override in {"1", "true", "yes", "on"}:
         return True
     if override in {"0", "false", "no", "off"}:
@@ -452,12 +490,41 @@ def _load_admin(parsed: dict[str, object]) -> AdminConfig:
     return admin_config
 
 
+def _load_ota(parsed: dict[str, object]) -> OtaConfig:
+    ota = _get_section(parsed, "ota")
+    return OtaConfig(
+        enable_install=_ota_install_enabled(_as_bool(ota.get("enable_install"), False)),
+        allow_downgrade=_as_bool(ota.get("allow_downgrade"), False),
+        keep_previous_package=_as_bool(ota.get("keep_previous_package"), False),
+    )
+
+
+def _load_metrics(parsed: dict[str, object]) -> MetricsConfig:
+    metrics = _get_section(parsed, "metrics")
+    metrics_config = MetricsConfig(
+        enabled=_as_bool(metrics.get("enabled"), False),
+        bearer_token=str(metrics.get("bearer_token", "")).strip(),
+        bearer_token_file=str(metrics.get("bearer_token_file", "")).strip(),
+    )
+    if metrics_config.enabled and not (metrics_config.bearer_token or metrics_config.bearer_token_file):
+        raise ValueError("metrics.enabled requires metrics.bearer_token or metrics.bearer_token_file")
+    if (
+        metrics_config.enabled
+        and metrics_config.bearer_token
+        and len(metrics_config.bearer_token) < METRICS_BEARER_TOKEN_MIN_LENGTH
+    ):
+        raise ValueError(f"metrics.bearer_token must be at least {METRICS_BEARER_TOKEN_MIN_LENGTH} characters")
+    return metrics_config
+
+
 def load_config(path: str | Path) -> AppConfig:
     config_path = Path(path).resolve()
     parsed = tomllib.loads(config_path.read_text(encoding="utf-8"))
     network_config, broker_config, storage_config, tls_config = _load_network_broker_storage_tls(parsed)
     turn_config = _load_turn(parsed)
     admin_config = _load_admin(parsed)
+    ota_config = _load_ota(parsed)
+    metrics_config = _load_metrics(parsed)
     return AppConfig(
         network=network_config,
         logging=_load_logging(parsed),
@@ -467,6 +534,8 @@ def load_config(path: str | Path) -> AppConfig:
         admin=admin_config,
         turn=turn_config,
         matter=MatterConfig(key_proxy=_matter_key_proxy_enabled(_as_bool(_get_section(parsed, "matter").get("key_proxy"), False))),
+        ota=ota_config,
+        metrics=metrics_config,
     )
 
 
@@ -488,6 +557,8 @@ def diagnose_config(path: str | Path) -> str:
         _load_network_broker_storage_tls(parsed)
         _load_logging(parsed)
         _load_turn(parsed)
+        _load_ota(parsed)
+        _load_metrics(parsed)
     except ValueError:
         return "invalid"
     try:
@@ -525,6 +596,9 @@ def resolve_paths(config_file: str | Path, config: AppConfig) -> AppPaths:
     acme_eab_hmac_key_file = Path(config.tls.acme_eab_hmac_key_file or state_dir / "acme_eab_hmac_key")
     if not acme_eab_hmac_key_file.is_absolute():
         acme_eab_hmac_key_file = (config_root / acme_eab_hmac_key_file).resolve()
+    metrics_bearer_token_file = Path(config.metrics.bearer_token_file or state_dir / "metrics_token")
+    if not metrics_bearer_token_file.is_absolute():
+        metrics_bearer_token_file = (config_root / metrics_bearer_token_file).resolve()
 
     return AppPaths(
         config_file=config_path,
@@ -544,6 +618,7 @@ def resolve_paths(config_file: str | Path, config: AppConfig) -> AppPaths:
         cloudflare_token_file=cloudflare_token_file,
         acme_eab_kid_file=acme_eab_kid_file,
         acme_eab_hmac_key_file=acme_eab_hmac_key_file,
+        metrics_bearer_token_file=metrics_bearer_token_file,
         cert_file=cert_file,
         key_file=key_file,
     )

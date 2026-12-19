@@ -557,6 +557,10 @@ class RuntimeCredentialsStore:
                 return None
             return dict(self._devices[index])
 
+    def _resolve_device_topic_id(self, topic_id: str) -> dict[str, str] | None:
+        """Resolve the id in rr/d/{i,o}/<id>/...: a DID for V1 robots, a DUID for B01 (Q7)."""
+        return self.resolve_device(did=topic_id) or self.resolve_device(duid=topic_id)
+
     def resolve_device_by_mqtt_username(self, username: str) -> dict[str, str] | None:
         normalized_username = _clean_str(username)
         if not normalized_username:
@@ -596,7 +600,7 @@ class RuntimeCredentialsStore:
         if normalized_topic.startswith("rr/d/"):
             parts = normalized_topic.split("/")
             if len(parts) >= 5:
-                device = self.resolve_device(did=parts[3])
+                device = self._resolve_device_topic_id(parts[3])
                 return _clean_str(device.get("localkey")) if device else ""
         if normalized_topic.startswith("rr/m/"):
             parts = normalized_topic.split("/")
@@ -611,8 +615,11 @@ class RuntimeCredentialsStore:
         if normalized_topic.startswith("rr/d/"):
             parts = normalized_topic.split("/")
             if len(parts) >= 5:
+                # B01 robots (Q7) put their DUID here, not their DID.
+                known = self._resolve_device_topic_id(parts[3])
                 self.ensure_device(
-                    did=parts[3],
+                    did=_clean_str(known.get("did")) if known else parts[3],
+                    duid=_clean_str(known.get("duid")) if known else "",
                     device_mqtt_usr=parts[4],
                     last_mqtt_seen_at=now,
                     assign_localkey=False,
