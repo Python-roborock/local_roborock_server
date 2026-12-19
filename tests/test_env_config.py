@@ -429,3 +429,18 @@ def test_write_private_file_fallback_keeps_0600(tmp_path: Path, monkeypatch: pyt
     assert target.read_text(encoding="utf-8") == "new"
     if sys.platform != "win32":
         assert target.stat().st_mode & 0o777 == 0o600
+
+
+def test_patching_keeps_a_0600_config_private(tmp_path: Path) -> None:
+    import os
+    import sys
+
+    path = tmp_path / "config.toml"
+    path.write_text('[network]\nstack_fqdn = "api-rr.binarycow.io"\nhttps_port = 555\n', encoding="utf-8")
+    os.chmod(path, 0o600)
+
+    changes = patch_config_from_env({"ROBOROCK_SERVER_HTTPS_PORT": "443"}, config_path=path)
+
+    assert changes and "https_port = 443" in path.read_text(encoding="utf-8")
+    if sys.platform != "win32":
+        assert path.stat().st_mode & 0o777 == 0o600

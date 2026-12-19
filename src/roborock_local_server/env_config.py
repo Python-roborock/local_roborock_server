@@ -573,14 +573,7 @@ def patch_config_from_env(env: Mapping[str, str], *, config_path: Path) -> list[
     patched, changes = plan_config_patch(env, text)
     applied = [change for change in changes if not change.startswith(("skipped", "config.toml is not valid"))]
     if applied and patched != text:
-        temp = config_path.with_name(config_path.name + ".tmp")
-        try:
-            temp.write_text(patched, encoding="utf-8", newline="")
-            os.replace(temp, config_path)
-        except OSError:
-            # a bind-mounted single file cannot be replaced; write it in place instead
-            temp.unlink(missing_ok=True)
-            config_path.write_text(patched, encoding="utf-8", newline="")
+        _write_private_file(config_path, patched)
     return changes
 
 
