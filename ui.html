@@ -602,7 +602,8 @@
         : "";
 
       const deviceButtons = (devices || []).map((d) => {
-        const samples = d.query_samples || 0;
+        const headerSamples = Number(d.header_samples || 0);
+        const samples = headerSamples > 0 ? headerSamples : Number(d.query_samples || 0);
         const hasKey = d.has_public_key;
         const connected = d.connected;
         return `<button class="device" data-duid="${escapeHtml(d.duid)}">
@@ -632,8 +633,10 @@
 
     function renderStats(state) {
       const status = state.status || {};
+      const statusHeaderSamples = Number(status.header_samples || 0);
+      const statusSamples = statusHeaderSamples > 0 ? statusHeaderSamples : Number(status.query_samples || 0);
       $("status-line").innerHTML = `
-        <div class="stat"><span class="k">samples</span><span class="v">${status.query_samples || 0}</span></div>
+        <div class="stat"><span class="k">samples</span><span class="v">${statusSamples}</span></div>
         <div class="stat"><span class="k">public key</span><span class="v">${status.has_public_key ? "ready" : "missing"}</span></div>
         <div class="stat"><span class="k">connected</span><span class="v">${status.connected ? "yes" : "no"}</span></div>
         ${state.baseline_samples != null ? `<div class="stat"><span class="k">baseline</span><span class="v">${state.baseline_samples}</span></div>` : ""}

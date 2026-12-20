@@ -41,7 +41,7 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel
 import uvicorn
 
-from onboarding_shared import gateway_mac, normalize_camera_domain, perform_camera_preflight, perform_onboarding_preflight, ssid_pre_key
+from onboarding_shared import gateway_mac, normalize_camera_domain, perform_camera_preflight, perform_onboarding_preflight, signature_sample_count, ssid_pre_key
 
 
 CFGWIFI_HOST = "192.168.8.1"
@@ -288,8 +288,9 @@ def format_device_label(device: dict[str, Any], *, disambiguator: str = "") -> s
 def _print_status_summary(status: dict[str, Any], output: TextIO) -> None:
     target = dict(status.get("target") or {})
     name = str(target.get("name") or target.get("duid") or target.get("did") or "Unknown vacuum")
+    samples = signature_sample_count(status)
     output.write(
-        f"Status for {name}: samples={int(status.get('query_samples') or 0)}, "
+        f"Status for {name}: samples={samples}, "
         f"public_key={bool(status.get('has_public_key'))}, "
         f"connected={bool(status.get('connected'))}, "
         f"state={status.get('public_key_state') or 'missing'}\n"
@@ -676,6 +677,7 @@ def _serialize_devices(devices: list[dict[str, Any]]) -> list[dict[str, Any]]:
             "has_public_key": bool(onboarding.get("has_public_key")),
             "connected": bool(d.get("connected")),
             "query_samples": int(key_state.get("query_samples") or 0),
+            "header_samples": int(key_state.get("header_samples") or 0),
         })
     return out
 
@@ -683,6 +685,7 @@ def _serialize_devices(devices: list[dict[str, Any]]) -> list[dict[str, Any]]:
 def _serialize_status(status: dict[str, Any]) -> dict[str, Any]:
     return {
         "query_samples": int(status.get("query_samples") or 0),
+        "header_samples": int(status.get("header_samples") or 0),
         "has_public_key": bool(status.get("has_public_key")),
         "connected": bool(status.get("connected")),
         "public_key_state": str(status.get("public_key_state") or "missing"),
@@ -750,7 +753,7 @@ def _poll_until_progress(
             with _state_cond:
                 _state_cond.wait(timeout=POLL_INTERVAL_SECONDS)
             continue
-        if int(latest.get("query_samples") or 0) > baseline_samples and not baseline_has_public_key:
+        if signature_sample_count(latest) > baseline_samples and not baseline_has_public_key:
             return "sample_increased", latest
         if time.monotonic() >= deadline:
             return "timeout", latest
@@ -823,7 +826,7 @@ def _run_onboarding_for_device(
                     return
                 continue
 
-            baseline = int(status.get("query_samples") or 0)
+            baseline = signature_sample_count(status)
             baseline_has_public_key = bool(status.get("has_public_key"))
             _print_status_summary(status, _log)
             _set_phase(

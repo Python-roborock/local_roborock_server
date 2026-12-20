@@ -12,6 +12,7 @@ from start_onboarding import (
     RemoteOnboardingApi,
     choose_device,
     country_from_iana,
+    format_device_label,
     normalize_api_base_url,
     poll_session_until_progress,
     posix_tz_from_iana,
@@ -773,3 +774,43 @@ def test_prompt_for_config_camera_domain_formats_and_validates() -> None:
         )
         with pytest.raises(ValueError, match=expected_err):
             prompt_for_config(args_invalid)
+
+
+def test_cli_detects_progress_and_labels_v2_header_samples() -> None:
+    label = format_device_label(
+        {
+            "duid": "cloud-a298",
+            "name": "QX Revo Ultra 2",
+            "connected": False,
+            "onboarding": {
+                "has_public_key": False,
+                "key_state": {"query_samples": 0, "header_samples": 1},
+            },
+        }
+    )
+    assert "1 Header Samples" in label
+
+    api = _SequenceApi(
+        [
+            {"query_samples": 0, "header_samples": 1, "has_public_key": False, "public_key_state": "collecting"},
+            {"query_samples": 0, "header_samples": 2, "has_public_key": False, "public_key_state": "collecting"},
+        ]
+    )
+    result, status = poll_session_until_progress(
+        api,
+        session_id="sess-1",
+        baseline_samples=1,
+        baseline_status={"session_id": "sess-1", "query_samples": 0, "header_samples": 1, "has_public_key": False},
+        output=StringIO(),
+        poll_interval_seconds=5.0,
+        timeout_seconds=20.0,
+        sleep_fn=lambda _s: None,
+    )
+    assert result == "sample_increased"
+    assert status["header_samples"] == 2
+
+    from onboarding_shared import signature_sample_count
+
+    assert signature_sample_count({"query_samples": 2, "header_samples": 0}) == 2
+    assert signature_sample_count({"query_samples": 1, "header_samples": 1}) == 1
+    assert signature_sample_count({"query_samples": 0, "header_samples": 2}) == 2

@@ -334,3 +334,58 @@ def test_build_config_from_payload_camera_domain_formats_and_validates() -> None
         }
         with pytest.raises(ValueError, match=expected_err):
             _build_config_from_payload(payload_invalid)
+
+
+def test_gui_poll_and_serializers_track_v2_header_samples(monkeypatch: pytest.MonkeyPatch) -> None:
+    import start_onboarding_gui as gui
+
+    devices = gui._serialize_devices(
+        [
+            {
+                "duid": "cloud-a298",
+                "name": "QX Revo Ultra 2",
+                "connected": False,
+                "onboarding": {
+                    "has_public_key": False,
+                    "key_state": {"query_samples": 0, "header_samples": 1},
+                },
+            }
+        ]
+    )
+    assert devices[0]["query_samples"] == 0
+    assert devices[0]["header_samples"] == 1
+
+    serialized = gui._serialize_status(
+        {
+            "query_samples": 0,
+            "header_samples": 1,
+            "has_public_key": False,
+            "connected": False,
+            "public_key_state": "collecting",
+        }
+    )
+    assert serialized["query_samples"] == 0
+    assert serialized["header_samples"] == 1
+
+    class HeaderSampleApi:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def get_session(self, *, session_id: str) -> dict:
+            self.calls += 1
+            return {
+                "session_id": session_id,
+                "query_samples": 0,
+                "header_samples": 1 if self.calls == 1 else 2,
+                "has_public_key": False,
+                "public_key_state": "collecting",
+                "connected": False,
+            }
+
+    monkeypatch.setattr("start_onboarding_gui.POLL_TIMEOUT_SECONDS", 20.0)
+    monkeypatch.setattr("start_onboarding_gui.POLL_INTERVAL_SECONDS", 5.0)
+    api = HeaderSampleApi()
+    outcome, latest = gui._poll_until_progress(api, "sess-1", 1, baseline_has_public_key=False)
+    assert outcome == "sample_increased"
+    assert latest["header_samples"] == 2
+    assert api.calls == 2

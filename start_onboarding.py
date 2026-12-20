@@ -30,7 +30,7 @@ from Crypto.Cipher import AES, PKCS1_v1_5
 from Crypto.PublicKey import RSA
 from Crypto.Util.Padding import pad
 
-from onboarding_shared import build_ssl_context, gateway_mac, normalize_camera_domain, perform_camera_preflight, perform_onboarding_preflight, ssid_pre_key
+from onboarding_shared import build_ssl_context, gateway_mac, normalize_camera_domain, perform_camera_preflight, perform_onboarding_preflight, signature_sample_count, ssid_pre_key
 
 
 CFGWIFI_HOST = "192.168.8.1"
@@ -263,11 +263,18 @@ def format_device_label(device: dict[str, Any], *, disambiguator: str = "") -> s
     name = str(device.get("name") or device.get("duid") or "Unknown vacuum")
     if disambiguator:
         name = f"{name} [{disambiguator}]"
-    samples = int(key_state.get("query_samples") or 0)
+    query_samples = int(key_state.get("query_samples") or 0)
+    header_samples = int(key_state.get("header_samples") or 0)
+    if header_samples > 0 and query_samples == 0:
+        samples_label = f"{header_samples} Header Samples"
+    elif header_samples > 0:
+        samples_label = f"{query_samples} Query / {header_samples} Header Samples"
+    else:
+        samples_label = f"{query_samples} Query Samples"
     labels = [
         _format_bool_label(bool(onboarding.get("has_public_key")), "Public Key Determined", "No Public Key"),
         _format_bool_label(bool(device.get("connected")), "Connected", "Disconnected"),
-        f"{samples} Query Samples",
+        samples_label,
     ]
     if bool(onboarding.get("unsupported")):
         labels.insert(0, "Unsupported")
@@ -277,8 +284,9 @@ def format_device_label(device: dict[str, Any], *, disambiguator: str = "") -> s
 def _print_status_summary(status: dict[str, Any], output: TextIO) -> None:
     target = dict(status.get("target") or {})
     name = str(target.get("name") or target.get("duid") or target.get("did") or "Unknown vacuum")
+    samples = signature_sample_count(status)
     output.write(
-        f"Status for {name}: samples={int(status.get('query_samples') or 0)}, "
+        f"Status for {name}: samples={samples}, "
         f"public_key={bool(status.get('has_public_key'))}, "
         f"connected={bool(status.get('connected'))}, "
         f"state={status.get('public_key_state') or 'missing'}\n"
@@ -670,7 +678,7 @@ def poll_session_until_progress(
             )
             sleep_fn(poll_interval_seconds)
             continue
-        if int(latest.get("query_samples") or 0) > baseline_samples and not baseline_has_public_key:
+        if signature_sample_count(latest) > baseline_samples and not baseline_has_public_key:
             return "sample_increased", latest
         if time.monotonic() >= deadline:
             return "timeout", latest
@@ -732,7 +740,7 @@ def run_guided_onboarding(
         try:
             while True:
                 status = api.get_session(session_id=session_id)
-                baseline_samples = int(status.get("query_samples") or 0)
+                baseline_samples = signature_sample_count(status)
                 baseline_has_public_key = bool(status.get("has_public_key"))
                 output.write(
                     "\nReset the vacuum Wi-Fi, connect this machine to the vacuum Wi-Fi, "
