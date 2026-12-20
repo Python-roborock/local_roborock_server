@@ -187,6 +187,35 @@ def test_sni_certificates_keep_the_loaded_set_when_a_pair_is_bad(tmp_path: Path)
     assert sni.context_for("other.example.com") is None
 
 
+def test_extra_wildcard_does_not_take_names_the_main_cert_covers(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    main_cert, _ = _write_pair(tmp_path, "main", _make_pair(MAIN_NAME))
+    wildcard = _write_pair(tmp_path, "wildcard", _make_pair("*.example.com"))
+
+    with caplog.at_level("WARNING", logger="roborock_local_server.certs"):
+        sni = SniCertificates([wildcard], main_cert_file=main_cert)
+
+    assert sni.main_names == (MAIN_NAME,)
+    assert sni.context_for(MAIN_NAME) is None
+    assert sni.context_for("API-roborock.example.com.") is None
+    assert sni.context_for(STRIPPED_NAME) is not None
+    assert str(wildcard[0]) in caplog.text
+    assert MAIN_NAME in caplog.text
+    assert "main certificate is kept" in caplog.text
+
+
+def test_extra_certs_that_do_not_overlap_log_no_warning(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    main_cert, _ = _write_pair(tmp_path, "main", _make_pair(MAIN_NAME))
+    stripped = _write_pair(tmp_path, "stripped", _make_pair(STRIPPED_NAME))
+
+    with caplog.at_level("WARNING", logger="roborock_local_server.certs"):
+        sni = SniCertificates([stripped], main_cert_file=main_cert)
+
+    assert sni.context_for(STRIPPED_NAME) is not None
+    assert caplog.text == ""
+
+
 def test_extra_cert_change_is_reported_until_marked_applied(tmp_path: Path) -> None:
     config, paths, _, _ = _setup(tmp_path)
     manager = CertificateManager(config=config, paths=paths)
@@ -297,6 +326,24 @@ def test_listeners_serve_extra_cert_by_server_name_and_reload_it(tmp_path: Path)
             await supervisor._http_server.stop()
 
     asyncio.run(scenario())
+
+
+def test_main_cert_names_follow_a_main_cert_reload(tmp_path: Path) -> None:
+    config, paths, _, _ = _setup(tmp_path)
+    supervisor = ReleaseSupervisor(config=config, paths=paths)
+    supervisor._load_sni_certificates()
+    sni = supervisor.sni_certificates
+    assert sni.main_names == (MAIN_NAME,)
+    assert sni.context_for(STRIPPED_NAME) is not None
+
+    # A renewed main certificate that also covers the stripped name takes it back.
+    renewed_main = _make_pair(MAIN_NAME, [MAIN_NAME, STRIPPED_NAME])
+    _replace(paths.cert_file, renewed_main[0])
+    _replace(paths.key_file, renewed_main[1])
+    asyncio.run(supervisor.reload_tls_services())
+
+    assert sni.main_names == (MAIN_NAME, STRIPPED_NAME)
+    assert sni.context_for(STRIPPED_NAME) is None
 
 
 def test_listeners_without_extra_certs_install_no_sni_callback(tmp_path: Path) -> None:

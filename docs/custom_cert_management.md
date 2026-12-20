@@ -69,7 +69,8 @@ extra_certs = [
 
 The HTTPS and MQTT listeners serve an extra certificate to a client that asks for one of its names (TLS SNI), and the
 main certificate to everyone else. A client that sends no server name always gets the main certificate, so a wildcard
-main certificate is still the option that covers every client.
+main certificate is still the option that covers every client. A name the main certificate covers always gets the main
+certificate, even when an extra certificate (a wildcard, say) covers it too; the server logs a warning about such overlaps.
 
 Renewed extra certificates are picked up like the main one. `extra_certs` works with `mode = "cloudflare_acme"` too, but
 the server never issues or renews extra certificates itself. The files must exist when the server starts. If one goes

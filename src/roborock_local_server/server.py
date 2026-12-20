@@ -2323,7 +2323,9 @@ class ReleaseSupervisor:
         extra_files = self.certificate_manager.extra_certificate_files
         if not extra_files:
             return
-        self.sni_certificates = SniCertificates(extra_files)
+        self.sni_certificates = SniCertificates(
+            extra_files, main_cert_file=self.certificate_manager.certificate_paths.cert_file
+        )
         self.root_logger.info(
             "Serving extra TLS certificates by server name (SNI) for: %s",
             ", ".join(self.sni_certificates.names),
@@ -2342,6 +2344,12 @@ class ReleaseSupervisor:
                 self._http_server.reload_certificate(snapshot.cert_file, snapshot.key_file)
             if self._mqtt_proxy is not None:
                 self._mqtt_proxy.reload_certificate(snapshot.cert_file, snapshot.key_file)
+            if self.sni_certificates is not None:
+                # Names the main certificate covers always keep it, so follow its renewals.
+                try:
+                    self.sni_certificates.set_main_certificate(snapshot.cert_file)
+                except Exception as exc:  # noqa: BLE001
+                    self.root_logger.warning("Cannot read the main TLS certificate's names; keeping the old ones: %s", exc)
         self.certificate_manager.mark_certificate_applied()
         if self.sni_certificates is not None:
             # Both listeners look certificates up here on every handshake.

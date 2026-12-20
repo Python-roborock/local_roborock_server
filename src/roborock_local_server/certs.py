@@ -82,20 +82,34 @@ class SniCertificates:
     (SNI) one of these certificates covers gets that certificate instead. Robots, for
     example, reach this server under a second name for some requests (the stack name
     without its ``api-`` prefix, see docs/matter.md), which a CA that issues one name
-    per certificate cannot add to the main certificate.
+    per certificate cannot add to the main certificate. A name the main certificate
+    covers always keeps the main certificate, so an extra wildcard from another CA
+    cannot take the main name from clients that only trust the main certificate's CA.
     """
 
-    def __init__(self, pairs: Iterable[tuple[Path, Path]] = ()) -> None:
+    def __init__(self, pairs: Iterable[tuple[Path, Path]] = (), main_cert_file: Path | None = None) -> None:
         self._entries: tuple[tuple[tuple[str, ...], ssl.SSLContext], ...] = ()
+        self._main_names: tuple[str, ...] = ()
+        if main_cert_file is not None:
+            self.set_main_certificate(main_cert_file)
         self.load(pairs)
 
     @property
     def names(self) -> tuple[str, ...]:
         return tuple(name for names, _ in self._entries for name in names)
 
+    @property
+    def main_names(self) -> tuple[str, ...]:
+        return self._main_names
+
+    def set_main_certificate(self, cert_file: Path) -> None:
+        """Record the names the main certificate covers; those always get the main certificate."""
+        self._main_names = _certificate_dns_names(cert_file)
+
     def load(self, pairs: Iterable[tuple[Path, Path]]) -> None:
         """Load every cert/key pair. If any pair fails, keep the current certificates and raise."""
         entries: list[tuple[tuple[str, ...], ssl.SSLContext]] = []
+        overlaps: list[tuple[Path, list[str]]] = []
         for cert_file, key_file in pairs:
             if not cert_file.exists():
                 raise FileNotFoundError(f"Extra TLS cert not found: {cert_file}")
@@ -109,13 +123,32 @@ class SniCertificates:
             if not names:
                 raise ValueError(f"Extra TLS certificate names no host: {cert_file}")
             entries.append((names, ctx))
+            overlap = [main for main in self._main_names if any(_name_matches(name, main) for name in names)]
+            overlap += [name for name in names if name not in overlap and self._covered_by_main(name)]
+            if overlap:
+                overlaps.append((cert_file, overlap))
         self._entries = tuple(entries)
+        for cert_file, overlap in overlaps:
+            LOG.warning(
+                "Extra TLS certificate %s also covers %s, which the main certificate covers; "
+                "the main certificate is kept for those names",
+                cert_file,
+                ", ".join(overlap),
+            )
+
+    def _covered_by_main(self, server_name: str) -> bool:
+        return any(_name_matches(pattern, server_name) for pattern in self._main_names)
 
     def context_for(self, server_name: str | None) -> ssl.SSLContext | None:
-        """Return the context whose certificate covers server_name, or None for the main one."""
+        """Return the context whose certificate covers server_name, or None for the main one.
+
+        None also when the main certificate covers server_name, even if an extra one does too.
+        """
         if not server_name:
             return None
         requested = server_name.strip().lower().rstrip(".")
+        if self._covered_by_main(requested):
+            return None
         for names, ctx in self._entries:
             if any(_name_matches(pattern, requested) for pattern in names):
                 return ctx
