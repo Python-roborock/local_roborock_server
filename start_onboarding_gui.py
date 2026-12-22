@@ -4,6 +4,7 @@
 # dependencies = [
 #     "pycryptodome>=3.20,<4",
 #     "fastapi>=0.110,<1",
+#     "tzdata",
 #     "uvicorn>=0.27,<1",
 # ]
 # ///
@@ -17,6 +18,8 @@ from __future__ import annotations
 
 import argparse
 from dataclasses import dataclass, field
+from functools import cache
+from importlib.resources import files
 import io
 import json
 import logging
@@ -93,9 +96,23 @@ _IANA_TO_POSIX: dict[str, str] = {
 DEFAULT_CST = _IANA_TO_POSIX[DEFAULT_TIMEZONE]
 
 
+@cache
+def _timezone_names() -> tuple[str, ...]:
+    """Use the same IANA data for the dropdown and firmware rules on every OS."""
+    zones = files("tzdata").joinpath("zones").read_text(encoding="utf-8").splitlines()
+    return tuple(sorted(set(zones).union(_IANA_TO_POSIX)))
+
+
 def posix_tz_from_iana(iana: str) -> str:
     """Return a POSIX TZ string for the given IANA timezone, or empty string if unknown."""
-    return _IANA_TO_POSIX.get(iana.strip(), "")
+    name = iana.strip()
+    if name in _IANA_TO_POSIX:
+        return _IANA_TO_POSIX[name]
+    if name not in _timezone_names():
+        return ""
+    # TZif v2+ ends in a newline-delimited POSIX rule, including DST transitions.
+    zone = files("tzdata.zoneinfo").joinpath(*name.split("/"))
+    return zone.read_bytes().rsplit(b"\n", 2)[-2].decode("ascii")
 
 
 # Mapping from IANA timezone to country domain for the vacuum firmware.
@@ -1095,7 +1112,7 @@ async def get_state(request: Request) -> JSONResponse:
             "can_wait": _state.can_wait,
             "error_message": _state.error_message,
             "key_recovery_seconds": _state.key_recovery_seconds,
-            "timezones": sorted(_IANA_TO_POSIX.keys()),
+            "timezones": _timezone_names(),
             "default_timezone": DEFAULT_TIMEZONE,
             "log": _log.snapshot(),
         })
