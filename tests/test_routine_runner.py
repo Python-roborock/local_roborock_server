@@ -17,6 +17,7 @@ from roborock_local_server.bundled_backend.shared.routine_runner import (
     RoutineExecutionError,
     parse_scene_steps,
 )
+from roborock_local_server.bundled_backend.shared.runtime_credentials import RuntimeCredentialsStore
 from roborock.roborock_typing import RoborockCommand
 
 
@@ -1143,3 +1144,26 @@ def test_a_native_schedule_starts_when_an_s6_style_timer_entry_is_on(tmp_path: P
 def test_a_native_schedule_is_skipped_when_an_s6_style_timer_entry_is_off(tmp_path: Path, monkeypatch) -> None:
     sent = _run_native_step_against(tmp_path, monkeypatch, S6_TIMER_OFF)
     assert sent == [routine_runner_module.SchedulerCommand.GET_SERVER_TIMER]
+
+
+@pytest.mark.parametrize(
+    ("base", "expected_host", "expected_port"),
+    [
+        ({"mqtt_backend_host": "192.168.101.3", "mqtt_backend_port": 1884}, "192.168.101.3", 1884),
+        ({"mqtt_backend_port": 18830}, "127.0.0.1", 18830),
+    ],
+)
+def test_routine_client_connects_to_configured_broker(
+    tmp_path: Path, base: dict[str, object], expected_host: str, expected_port: int
+) -> None:
+    context = _test_context(tmp_path)
+    context.runtime_credentials = RuntimeCredentialsStore(tmp_path / "runtime_credentials.json")
+    context.runtime_credentials.update_base(**base)
+
+    client = routine_runner_module._RoutineMqttClient(
+        context,
+        {"duid": "default-duid", "localkey": "0123456789abcdef"},
+        logging.getLogger("test-routine-runner"),
+    )
+
+    assert (client._mqtt_params.host, client._mqtt_params.port) == (expected_host, expected_port)
