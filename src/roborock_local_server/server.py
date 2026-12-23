@@ -473,6 +473,7 @@ class ReleaseSupervisor:
             mqtt_clientid=self._bootstrap_credentials["mqtt_clientid"],
             https_port=self.config.network.advertised_https_port,
             mqtt_tls_port=self.config.network.advertised_mqtt_tls_port,
+            mqtt_backend_host=self.config.broker.host,
             mqtt_backend_port=self.config.broker.port,
         )
         self.runtime_credentials.sync_inventory()
