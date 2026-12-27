@@ -92,6 +92,9 @@ options:
   turn_password: ""
   turn_realm: ""
   turn_ttl: 86400
+  ota_enable_install: false
+  ota_allow_downgrade: false
+  ota_keep_previous_package: false
 schema:
   stack_fqdn: str
   https_port: port
@@ -120,3 +123,6 @@ schema:
   turn_password: password?
   turn_realm: str?
   turn_ttl: int?
+  ota_enable_install: bool?
+  ota_allow_downgrade: bool?
+  ota_keep_previous_package: bool?

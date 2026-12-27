@@ -35,6 +35,45 @@ def test_logging_options_round_trip_from_addon_schema(tmp_path, addon):
     assert config.logging.backup_count == 0
 
 
+@pytest.mark.parametrize("addon", ["roborock_local_server_addon", "roborock_local_server_beta_addon"])
+@pytest.mark.parametrize("enabled", [None, "ota_enable_install", "ota_allow_downgrade", "ota_keep_previous_package"])
+def test_ota_options_round_trip_from_addon_schema(tmp_path, monkeypatch, addon, enabled):
+    monkeypatch.delenv("ROBOROCK_SERVER_OTA_ENABLE_INSTALL", raising=False)
+    names = ("ota_enable_install", "ota_allow_downgrade", "ota_keep_previous_package")
+    manifest = yaml.safe_load((Path(addon) / "config.yaml").read_text())
+    for name in names:
+        assert manifest["options"][name] is False
+        assert manifest["schema"][name] == "bool?"
+    options = {**manifest["options"], "cert_file": "cert", "key_file": "key", "admin_password": "secret",
+               "protocol_login_email": "user@example.com", "protocol_login_pin": "123456"}
+    if enabled:
+        options[enabled] = True
+    options_path = tmp_path / "options.json"
+    config_path = tmp_path / "config.toml"
+    _write_options(options_path, options)
+    write_config_from_home_assistant_options(options_path=options_path, config_path=config_path)
+    ota = load_config(config_path).ota
+    assert ota.enable_install is (enabled == "ota_enable_install")
+    assert ota.allow_downgrade is (enabled == "ota_allow_downgrade")
+    assert ota.keep_previous_package is (enabled == "ota_keep_previous_package")
+
+
+def test_ota_options_default_to_off_for_existing_installs(tmp_path, monkeypatch):
+    monkeypatch.delenv("ROBOROCK_SERVER_OTA_ENABLE_INSTALL", raising=False)
+    options_path = tmp_path / "options.json"
+    config_path = tmp_path / "config.toml"
+    _write_options(options_path, {
+        "stack_fqdn": "api-roborock.example.com", "cert_file": "cert", "key_file": "key",
+        "admin_password": "secret", "protocol_login_email": "user@example.com", "protocol_login_pin": "123456",
+    })
+    write_config_from_home_assistant_options(options_path=options_path, config_path=config_path)
+    assert tomllib.loads(config_path.read_text(encoding="utf-8"))["ota"] == {
+        "enable_install": False,
+        "allow_downgrade": False,
+        "keep_previous_package": False,
+    }
+
+
 @pytest.mark.parametrize("options", [{"log_max_size_mb": 0}, {"log_max_size_mb": 1.5},
                                     {"log_backup_count": -1}, {"log_backup_count": True}])
 def test_addon_rejects_invalid_logging_options_before_writing_config(tmp_path, options):

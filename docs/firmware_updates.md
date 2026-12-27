@@ -47,6 +47,15 @@ enable_install = true
 or the environment variable `ROBOROCK_SERVER_OTA_ENABLE_INSTALL=true`. The variable wins when it is set, so it also
 works for a `config.toml` that already exists.
 
+In the Home Assistant add-on, set these options in the add-on configuration instead, then restart it. All are off by
+default:
+
+| Add-on option | `[ota]` setting |
+| --- | --- |
+| `ota_enable_install` | `enable_install` |
+| `ota_allow_downgrade` | `allow_downgrade` |
+| `ota_keep_previous_package` | `keep_previous_package` |
+
 With it on, pressing Update in the official app (`POST /ota/device/<duid>/upgrade`) does the following:
 
 1. The server checks the robot is in its inventory (404 otherwise), asks the cloud for the offered version and refuses
