@@ -26,9 +26,9 @@ def _scene_id_from_path(clean_path: str) -> int:
         return 0
 
 
-def match_execute(path: str) -> bool:
+def match_execute(path: str, method: str = "GET") -> bool:
     clean = path.rstrip("/")
-    return bool(re.fullmatch(r"/user/scene/\d+/execute", clean))
+    return method.upper() == "POST" and bool(re.fullmatch(r"/user/scene/\d+/execute", clean))
 
 
 def build_execute(

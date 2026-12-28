@@ -202,6 +202,58 @@ def test_token_auth_failures_use_roborock_invalid_credentials_code(tmp_path: Pat
     assert wrong_user.json()["data"]["reason"] == "invalid_header_username"
 
 
+def test_oem_duplicate_read_does_not_force_reauthentication(tmp_path: Path) -> None:
+    supervisor, paths = _build_supervisor(tmp_path)
+    client = TestClient(supervisor.app)
+    user = ProtocolAuthStore(paths.cloud_snapshot_path).availability().user
+    assert user is not None
+    headers = {"Authorization": build_hawk_authorization(
+        user=user, path="/user/scene/order", timestamp=int(time.time()), nonce="oem-read-retry",
+    )}
+    first = client.get("/user/scene/order", headers=headers)
+    retry = client.get("/user/scene/order", headers=headers)
+    assert first.status_code == retry.status_code == 200
+    assert first.json() == retry.json()
+
+
+def test_duplicate_scene_rename_is_not_applied_twice_and_logs_reason(tmp_path: Path, monkeypatch, caplog) -> None:
+    import logging
+    from unittest.mock import Mock
+
+    from https_server.routes.user.scene import item as scene_item
+
+    supervisor, paths = _build_supervisor(tmp_path)
+    inventory = json.loads(paths.inventory_path.read_text(encoding="utf-8"))
+    inventory["scenes"] = [{"id": 42, "name": "Original"}]
+    _write_json(paths.inventory_path, inventory)
+    client = TestClient(supervisor.app)
+    user = ProtocolAuthStore(paths.cloud_snapshot_path).availability().user
+    assert user is not None
+    rename = Mock(wraps=scene_item.update_scene_name)
+    monkeypatch.setattr(scene_item, "update_scene_name", rename)
+    # The server logger does not propagate to pytest's root capture handler.
+    # Capture it directly and restore its handlers after this test.
+    api_logger = logging.getLogger("real_stack.api")
+    monkeypatch.setattr(api_logger, "handlers", [caplog.handler])
+    monkeypatch.setattr(api_logger, "propagate", False)
+    path = "/user/scene/42/name"
+    form = {"name": "After dinner"}
+    headers = {"Authorization": build_hawk_authorization(user=user, path=path, form_values=form)}
+    with caplog.at_level(logging.INFO, logger="real_stack.api"):
+        first = client.put(path, data=form, headers=headers)
+        retry = client.put(path, data=form, headers=headers)
+    assert first.status_code == 200
+    assert first.json()["success"] is True
+    assert json.loads(paths.inventory_path.read_text(encoding="utf-8"))["scenes"][0]["name"] == form["name"]
+    rename.assert_called_once()
+    assert retry.status_code == 401
+    assert retry.json()["data"]["reason"] == "replayed_hawk_nonce"
+    entries = [json.loads(line) for line in supervisor.context.http_jsonl.read_text().splitlines()]
+    assert entries[-1]["auth_reason"] == "replayed_hawk_nonce"
+    assert "reason=replayed_hawk_nonce" in caplog.text
+    assert headers["Authorization"] not in caplog.text
+
+
 def test_local_pin_login_succeeds_without_imported_cloud_snapshot(tmp_path: Path) -> None:
     supervisor, _paths = _build_supervisor(tmp_path, with_snapshot=False)
     client = TestClient(supervisor.app)

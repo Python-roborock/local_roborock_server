@@ -97,6 +97,33 @@ def _execute(client: TestClient, paths, scene_id: int):
     return client.post(path, headers=_hawk_headers(paths.cloud_snapshot_path, path))
 
 
+def test_retried_get_never_starts_a_routine(tmp_path: Path) -> None:
+    paths, client, started = _setup(tmp_path)
+    path = "/user/scene/4491072/execute"
+    headers = _hawk_headers(paths.cloud_snapshot_path, path)
+
+    first = client.get(path, headers=headers)
+    retry = client.get(path, headers=headers)
+
+    # Unmatched requests get the normal catchall response. Neither read may run the scene.
+    assert first.status_code == retry.status_code == 200
+    assert started == []
+
+
+def test_retried_post_starts_a_routine_only_once(tmp_path: Path) -> None:
+    paths, client, started = _setup(tmp_path)
+    path = "/user/scene/4491072/execute"
+    headers = _hawk_headers(paths.cloud_snapshot_path, path)
+
+    first = client.post(path, headers=headers)
+    retry = client.post(path, headers=headers)
+
+    assert first.json()["success"] is True
+    assert retry.status_code == 401
+    assert retry.json()["data"]["reason"] == "replayed_hawk_nonce"
+    assert len(started) == 1
+
+
 def test_execute_live_scene_survives_non_utf8_mqtt_log_line(tmp_path: Path) -> None:
     paths, client, started = _setup(tmp_path)
     good = {"decoded_messages": [{"response_to": {
