@@ -8,12 +8,16 @@ import base64
 import hashlib
 import hmac
 import json
+import logging
 import os
 import secrets
 import time
+from pathlib import Path
 
 if TYPE_CHECKING:
     from .config import AppPaths
+
+_LOGGER = logging.getLogger(__name__)
 
 
 def _urlsafe_b64encode(data: bytes) -> str:
@@ -116,6 +120,21 @@ def restrict_runtime_file_modes() -> None:
         os.umask(0o077)
 
 
+def _harden_mode(path: Path, mode: int, *, root: Path) -> None:
+    """chmod ``path`` only when it resolves inside ``root``; log and carry on on errors."""
+    try:
+        path.resolve().relative_to(root)
+    except (OSError, ValueError):
+        # Not ours: a symlink out of the data directory or a user-supplied path.
+        return
+    try:
+        os.chmod(path, mode)
+    except FileNotFoundError:
+        return
+    except OSError as exc:
+        _LOGGER.warning("Could not restrict permissions on %s: %s", path, exc)
+
+
 def harden_existing_runtime_files(paths: "AppPaths") -> None:
     """Tighten modes on sensitive files and directories left by earlier installs.
 
@@ -125,34 +144,37 @@ def harden_existing_runtime_files(paths: "AppPaths") -> None:
     and friends stay world-readable forever. This walks the known locations once
     at startup and chmods what exists. On Windows the POSIX mode has no meaning,
     so it is skipped.
+
+    Only paths that resolve inside ``paths.data_dir`` are touched: certificates,
+    keys and secrets the user supplies (``key_file``, ``cloudflare_token_file``,
+    the ACME EAB files) often live on read-only mounts or belong to another
+    service, and a failure to chmod them must never stop the server from starting.
     """
-    if os.name != "nt":
-        for directory in (paths.runtime_dir, paths.state_dir, paths.acme_dir):
-            try:
-                os.chmod(directory, 0o700)
-            except FileNotFoundError:
-                continue
+    if os.name == "nt":
+        return
 
-        sensitive_files = [
-            paths.runtime_credentials_path,
-            paths.protocol_auth_sessions_path,
-            paths.device_key_state_path,
-            paths.inventory_path,
-            paths.cloud_snapshot_path,
-            paths.cloudflare_token_file,
-            paths.acme_eab_kid_file,
-            paths.acme_eab_hmac_key_file,
-            paths.key_file,
-        ]
-        # The decompiled traces rotate and grow backups next to the live files.
-        for jsonl in (paths.http_jsonl_path, paths.mqtt_jsonl_path):
-            try:
-                sensitive_files.extend(jsonl.parent.glob(jsonl.name + "*"))
-            except OSError:
-                continue
+    try:
+        root = paths.data_dir.resolve()
+    except OSError as exc:
+        _LOGGER.warning("Could not resolve %s, skipping permission hardening: %s", paths.data_dir, exc)
+        return
 
-        for path in sensitive_files:
-            try:
-                os.chmod(path, 0o600)
-            except FileNotFoundError:
-                continue
+    for directory in (paths.runtime_dir, paths.state_dir, paths.acme_dir):
+        _harden_mode(directory, 0o700, root=root)
+
+    sensitive_files = [
+        paths.runtime_credentials_path,
+        paths.protocol_auth_sessions_path,
+        paths.device_key_state_path,
+        paths.inventory_path,
+        paths.cloud_snapshot_path,
+    ]
+    # The decompiled traces rotate and grow backups next to the live files.
+    for jsonl in (paths.http_jsonl_path, paths.mqtt_jsonl_path):
+        try:
+            sensitive_files.extend(jsonl.parent.glob(jsonl.name + "*"))
+        except OSError:
+            continue
+
+    for path in sensitive_files:
+        _harden_mode(path, 0o600, root=root)
