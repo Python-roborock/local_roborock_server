@@ -15,7 +15,7 @@ restoration, daily reset, and recovery. The server provides the underlying APIs.
 | PUT/PATCH `/user/devices/{duid}/jobs/{id}` | Verify native enablement when supplied, then save; preserve omitted fields and unknown model fields; `result` is `"done"` |
 | DELETE an item | Remove the stored job and its occurrence record; `result` is `"done"` |
 | `get/set/upd/del_server_timer` | Forward unchanged to the robot, which owns these timer entries |
-| Legacy `get/set/upd/del_timer` | `set_timer` and the `upd_timer`/`del_timer` of a stored job are answered from the store. `get_timer` goes to the robot and the store's jobs are added to its reply (if the robot has not answered after 6 seconds, the store's jobs are sent alone; a robot error reply is passed through). Anything about a timer the store does not hold, and patrol timers, go to the robot |
+| Legacy `get/set/upd/del_timer` | `set_timer` and the `upd_timer`/`del_timer` of a stored job are answered from the store. `get_timer` goes to the robot and the store's jobs are added to its reply (if the robot has not answered after 6 seconds, the store's jobs are sent alone; a robot error reply is passed through). `get_timer_summary` (timer ids, used by the Saros 20 app) is merged the same way, and `get_timer_detail` is answered from the store for stored jobs. Anything about a timer the store does not hold, and patrol timers, go to the robot |
 | Native scheduled execution | Verify the robot timer is on, then send `server_scheduled_start` with the complete settings entry |
 
 A job's numeric `id` is different from the robot timer's string ID in

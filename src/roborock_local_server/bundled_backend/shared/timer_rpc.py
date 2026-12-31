@@ -1,5 +1,8 @@
 """Answer the vacuum's legacy timer RPCs (get/set/upd/del_timer) from the schedule store.
 
+Some app plugins (e.g. Saros 20) list timers with get_timer_summary (the ids) and get_timer_detail
+(the entries of the ids asked for) instead of get_timer.
+
 get/set/upd/del_server_timer always go to the robot, which owns those entries; the server runs them from their /jobs record.
 """
 
@@ -33,7 +36,9 @@ if TYPE_CHECKING:
 
 _LOGGER = logging.getLogger(__name__)
 
-TIMER_METHODS = frozenset({"get_timer", "set_timer", "upd_timer", "del_timer"})
+TIMER_METHODS = frozenset({
+    "get_timer", "get_timer_summary", "get_timer_detail", "set_timer", "upd_timer", "del_timer",
+})
 _OK = ["ok"]
 
 
@@ -49,7 +54,7 @@ class ForwardToRobot(Exception):
 _PATROL_ACTIONS = frozenset({"app_start_patrol", "start_patrol"})
 _STATUS_WORDS = frozenset({"on", "off", "disable"})
 _PENDING_SECONDS = 30.0
-# How long a forwarded get_timer waits for the robot before the store answers alone.
+# How long a forwarded timer listing waits for the robot before the store answers alone.
 FALLBACK_SECONDS = 6.0
 _NAME_RE = re.compile(r"[A-Za-z]{3}")
 _MONTH_NUMBERS = {name: number for number, name in enumerate(
@@ -100,6 +105,25 @@ def _timer_entry(job: dict[str, Any]) -> list[Any] | None:
     enabled = job.get("enabled", True)
     on = enabled not in (False, 0, "0", "false", "False")
     return [str(job.get("id")), "on" if on else "off", [cron, ["start_clean", job_settings(job)]]]
+
+
+def _detail_ids(params: Any) -> set[str]:
+    asked = params if isinstance(params, list) else [] if params is None else [params]
+    return {str(item[0] if isinstance(item, list) and item else item) for item in asked}
+
+
+def _detail_entry(entry: list[Any]) -> list[Any]:
+    """A get_timer entry with the two settings a robot's get_timer_detail also carries but the store does not keep."""
+    job_id, status, (cron, (action, settings)) = entry
+    defaults = {"seq_type": 0, "map_index": -1 if settings.get("segments", "0") == "0" else 0}
+    return [job_id, status, [cron, [action, {**defaults, **settings}]]]
+
+
+def _entry_id(entry: Any) -> str | None:
+    # get_timer_summary lists bare ids; get_timer and get_timer_detail list [id, status, ...].
+    if isinstance(entry, list):
+        return str(entry[0]) if entry else None
+    return str(entry)
 
 
 def _parse_set_timer(params: Any) -> _SetTimer:
@@ -172,9 +196,16 @@ def handle_timer_request(
     if isinstance(params, dict) and "data" in params:
         # Some app plugins (e.g. Saros 20) wrap the list: {"data": [...], "need_retry": 1}.
         params = params["data"]
-    if method == "get_timer":
-        entries = (_timer_entry(job) for job in list_jobs(ctx, duid))
-        return [entry for entry in entries if entry is not None]
+    if method in ("get_timer", "get_timer_summary", "get_timer_detail"):
+        entries = [entry for job in list_jobs(ctx, duid) if (entry := _timer_entry(job)) is not None]
+        if method == "get_timer_summary":
+            return [entry[0] for entry in entries]
+        if method == "get_timer_detail":
+            asked = _detail_ids(params)
+            entries = [_detail_entry(entry) for entry in entries if entry[0] in asked]
+            if not entries:
+                raise ForwardToRobot("none of the timers asked for are in the schedule store")
+        return entries
 
     if method == "set_timer":
         job_id, enabled, cron, action_settings, action_name = _parse_set_timer(params)
@@ -218,7 +249,17 @@ def handle_timer_request(
     raise TimerRequestError(f"not a timer method: {method!r}")
 
 
+def _needs_robot(method: str, params: Any, result: Any) -> bool:
+    """Whether the robot may have timers of its own to add to the store's ``result``."""
+    if method == "get_timer_detail":
+        if isinstance(params, dict) and "data" in params:
+            params = params["data"]
+        return bool(_detail_ids(params) - {entry[0] for entry in result})
+    return method in ("get_timer", "get_timer_summary")
+
+
 class _Pending(NamedTuple):
+    method: str
     expires: float
     entries: list[Any]
     seq: int | None
@@ -232,9 +273,9 @@ class TimerRpcInterceptor:
     def __init__(self, context: ServerContext, *, default_timezone: str = "") -> None:
         self._context = context
         self._default_timezone = default_timezone
-        # get_timer requests forwarded to the robot whose reply needs the store's entries added.
+        # Timer listings forwarded to the robot whose reply needs the store's entries added.
         self._pending: dict[tuple[str, Any], _Pending] = {}
-        # Ids of the timers each robot listed in its last get_timer reply.
+        # Ids of the timers each robot listed in its last get_timer or get_timer_summary reply.
         self._robot_timers: dict[str, set[str]] = {}
 
     def _localkey(self, duid: str) -> str:
@@ -278,19 +319,23 @@ class TimerRpcInterceptor:
             # A save that failed must be reported, not passed on to the robot as if it were fine.
             _LOGGER.warning("Could not save %s for %s: %s", method, duid, exc)
             body = {"id": request_id, "error": {"code": -1, "message": "unable to save the schedule"}}
-        if method == "get_timer" and "result" in body:
+        if "result" in body and _needs_robot(method, request.get("params"), body["result"]):
             # The robot may hold legacy timers of its own: let it answer and add the store's entries.
-            self._remember_pending(duid, request_id, body["result"], message)
+            self._remember_pending(duid, request_id, method, body["result"], message)
             return None
         return _encode_reply(localkey, message, body)
 
-    def _remember_pending(self, duid: str, request_id: Any, entries: list[Any], message: RoborockMessage) -> None:
+    def _remember_pending(
+        self, duid: str, request_id: Any, method: str, entries: list[Any], message: RoborockMessage,
+    ) -> None:
         now = time.monotonic()
         self._pending = {key: value for key, value in self._pending.items() if value.expires > now}
-        self._pending[(duid, request_id)] = _Pending(now + _PENDING_SECONDS, entries, message.seq, message.version, [False])
+        self._pending[(duid, request_id)] = _Pending(
+            method, now + _PENDING_SECONDS, entries, message.seq, message.version, [False],
+        )
 
     def request_fallback(self, duid: str, payload: bytes) -> tuple[float, Callable[[], bytes | None]] | None:
-        """For a get_timer just forwarded: a delay and a producer of the store-only reply if the robot stays silent."""
+        """For a timer listing just forwarded: a delay and a producer of the store-only reply if the robot stays silent."""
         localkey = self._localkey(duid)
         try:
             (message,) = create_mqtt_decoder(localkey)(payload)
@@ -299,7 +344,7 @@ class TimerRpcInterceptor:
             return None
         key = (duid, request.get("id") if request else None)
         pending = self._pending.get(key)
-        if request is None or request.get("method") != "get_timer" or pending is None or not pending.entries:
+        if request is None or pending is None or request.get("method") != pending.method or not pending.entries:
             return None
 
         def reply() -> bytes | None:
@@ -312,7 +357,7 @@ class TimerRpcInterceptor:
         return FALLBACK_SECONDS, reply
 
     def merge_response(self, duid: str, payload: bytes) -> bytes | None:
-        """Add the store's timers to the robot's get_timer reply, or None to pass it on unchanged."""
+        """Add the store's timers to the robot's reply to a timer listing, or None to pass it on unchanged."""
         if not self._pending:
             return None
         localkey = self._localkey(duid)
@@ -337,11 +382,12 @@ class TimerRpcInterceptor:
         self._pending.pop((duid, body.get("id")), None)
         failed = body.get("error") is not None
         theirs = body.get("result") if not failed and isinstance(body.get("result"), list) else []
-        known = {str(entry[0]) for entry in theirs if isinstance(entry, list) and entry}
-        if not failed:
+        known = {entry_id for entry in theirs if (entry_id := _entry_id(entry)) is not None}
+        # A detail reply covers only the timers asked for, so it does not replace the robot's list.
+        if not failed and pending.method != "get_timer_detail":
             self._robot_timers[duid] = known
-        extra = [entry for entry in pending.entries if str(entry[0]) not in known]
-        # A robot that rejects get_timer still has the store's timers to show; no error reaches the app then.
+        extra = [entry for entry in pending.entries if _entry_id(entry) not in known]
+        # A robot that rejects the request still has the store's timers to show; no error reaches the app then.
         if not extra and not (failed and pending.entries):
             return None
         merged = [*theirs, *extra]
