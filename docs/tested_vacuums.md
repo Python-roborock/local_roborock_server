@@ -153,6 +153,7 @@ Cloudflare can provide DNS validation for several certificate issuers. Its use a
 | QRevo Edge 3 Pro (a296 as reported) | `02.32.54` | ❓ | ❓ | ❓ | ❓ | [#246](https://github.com/Python-roborock/local_roborock_server/issues/246); issuer unknown, ZeroSSL configured |
 | QRevo Edge 5V1 / S5A (a187) | `02.29.08` | ❓ | ❓ | ✅ | ❓ | [#172](https://github.com/Python-roborock/local_roborock_server/issues/172) |
 | QRevo MaxV | Not reported | ✅ | ❓ | ✅ | ❓ | — |
+| QRevo MaxV (a87) | `02.32.04` | ❓ | ❓ | ✅ | ❓ | — |
 | QRevo Master (a117) | `02.28.26` | ❓ | ❓ | ✅ | ✅ | [#57](https://github.com/Python-roborock/local_roborock_server/issues/57), [#82](https://github.com/Python-roborock/local_roborock_server/pull/82) |
 | QRevo Plus (a123) | `02.03.28` | ✅ | ❓ | ❓ | ❓ | [#112](https://github.com/Python-roborock/local_roborock_server/issues/112) |
 | QRevo Pro (a101) | `02.15.26` | ✅ | ❓ | ✅ | ❓ | [#171](https://github.com/Python-roborock/local_roborock_server/issues/171), [ZeroSSL follow-up](https://github.com/Python-roborock/local_roborock_server/issues/171#issuecomment-6589792705) |
