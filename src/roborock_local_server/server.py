@@ -2445,6 +2445,10 @@ class ReleaseSupervisor:
             self._mqtt_proxy = None
         if self.context.snapshot_store is not None:
             self.context.snapshot_store.flush()
+        try:
+            self.runtime_credentials.flush()
+        except OSError as exc:
+            self.loggers["api"].warning("Could not save the runtime credentials at shutdown: %s", exc)
         if self._topic_bridge is not None:
             self.runtime_state.set_service(
                 "mqtt_topic_bridge",
