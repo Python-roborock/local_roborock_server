@@ -296,6 +296,36 @@ def test_gui_country_from_iana_unknown_or_fallback() -> None:
 def test_gui_posix_tz_from_iana_supports_extended_timezones() -> None:
     assert posix_tz_from_iana("Europe/Vienna") == "CET-1CEST,M3.5.0,M10.5.0/3"
     assert posix_tz_from_iana("Europe/Moscow") == "MSK-3"
+    assert posix_tz_from_iana("  Africa/Nairobi  ") == "EAT-3"
+    assert posix_tz_from_iana("Asia/Kathmandu") == "<+0545>-5:45"
+    assert posix_tz_from_iana("Unknown/Region") == ""
+    assert posix_tz_from_iana("../zones") == ""
+
+
+def test_gui_timezone_choices_include_zones_outside_the_builtin_table() -> None:
+    from fastapi.testclient import TestClient
+    import start_onboarding_gui as gui
+
+    with TestClient(gui.app) as client:
+        response = client.get("/api/state", headers={"x-token": gui._ACCESS_TOKEN})
+    assert response.status_code == 200
+    state = response.json()
+    choices = state["timezones"]
+    assert choices == sorted(set(choices))
+    assert state["default_timezone"] == "America/New_York"
+    assert set(gui._IANA_TO_POSIX).issubset(choices)
+    assert {"Pacific/Auckland", "Africa/Nairobi", "Asia/Kathmandu", "UTC"}.issubset(choices)
+
+
+def test_gui_new_timezone_uses_local_dst_rules_unless_overridden() -> None:
+    payload = {
+        "server": "api-vac.cc", "admin_password": "pw",
+        "ssid": "home", "wifi_password": "pw", "timezone": "Pacific/Auckland",
+    }
+    config = _build_config_from_payload(payload)
+    assert config.timezone == "Pacific/Auckland"
+    assert config.cst == "NZST-12NZDT,M9.5.0,M4.1.0/3"
+    assert _build_config_from_payload({**payload, "cst": "NZST-12"}).cst == "NZST-12"
 
 
 def test_build_config_from_payload_camera_domain_formats_and_validates() -> None:
