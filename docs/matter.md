@@ -15,7 +15,8 @@ to the camera (see [Camera](camera.md)).
 1. **Add a DNS record for the stripped name**, pointing at this server. If your stack is `api-vac.example.com`, add
    `vac.example.com`. Without it the robot cannot connect, and its Matter status goes from `KeyDownloading` to
    `KeyDownloadFailure` within seconds without a single request reaching the server.
-2. **Make sure the certificate covers that name.** A wildcard for the base domain does.
+2. **Make sure the certificate covers that name.** A wildcard for the base domain does. Otherwise add a second
+   certificate for it with `tls.extra_certs` (see [Custom certificate management](custom_cert_management.md#a-second-certificate-for-another-name)).
 3. **Let the server forward the request to Roborock.** It is off by default, because it sends data to Roborock:
 
 ```toml

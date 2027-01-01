@@ -47,6 +47,9 @@ cloudflare_token_file = "/run/secrets/cloudflare_token"
 renew_days_before = 30
 renew_check_seconds = 43200
 acme_server = "zerossl"
+# Extra certificates, served to clients that ask for one of their names (SNI); see
+# docs/custom_cert_management.md. For example the stack name without "api-" (docs/matter.md):
+# extra_certs = [{ cert_file = "/data/certs/vac.crt", key_file = "/data/certs/vac.key" }]
 
 [admin]
 password_hash = "pbkdf2_sha256$600000$replace_me$replace_me"
