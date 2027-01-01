@@ -478,6 +478,98 @@ def test_get_timer_shows_day_names_as_numbers(ctx):
     assert next(entry for entry in listed if entry[0] == "named")[2][0] == "0 8 * * 1-5"
 
 
+def _remove_all_jobs(ctx):
+    for job in schedule_store.list_jobs(ctx, DUID):
+        schedule_store.delete_job(ctx, DUID, str(job["id"]))
+
+
+def test_a_schedule_saved_by_the_saros_20_app_is_listed_by_summary_and_detail(ctx):
+    # The whole flow of the app's schedule screen: set_timer, get_timer_summary, get_timer_detail.
+    _remove_all_jobs(ctx)
+    interceptor = timer_rpc.TimerRpcInterceptor(ctx)
+    settings = {
+        "fan_power": 102, "segments": "2,1", "repeat": 1, "clean_order_mode": 0,
+        "water_box_mode": 235, "map_index": 0, "mop_mode": 300, "seq_type": 0,
+    }
+    timer_id, cron = "1797238412305", "9 22 * * 0,2,4,6"
+    params = {"data": [[timer_id, [cron, ["start_clean", settings]]]], "need_retry": 1}
+    assert _decode_reply(interceptor(DUID, _encode_request("set_timer", params, request_id=1))).data == ["ok"]
+
+    assert interceptor(DUID, _encode_request("get_timer_summary", [], request_id=2)) is None
+    summary = _decode_reply(interceptor.merge_response(DUID, _encode_robot_reply(2, [])))
+    assert summary.data == [timer_id]
+
+    detail = _decode_reply(interceptor(DUID, _encode_request("get_timer_detail", summary.data, request_id=3)))
+    ((listed_id, status, (listed_cron, (action, listed))),) = detail.data
+    assert (listed_id, status, listed_cron, action) == (timer_id, "on", cron, "start_clean")
+    # clean_order_mode is not a setting the schedule store keeps.
+    assert listed == {key: value for key, value in settings.items() if key != "clean_order_mode"}
+
+
+def test_get_timer_summary_adds_the_stores_ids_to_the_robots(ctx):
+    interceptor = timer_rpc.TimerRpcInterceptor(ctx)
+    assert interceptor(DUID, _encode_request("get_timer_summary", [], request_id=80)) is None
+    merged = _decode_reply(interceptor.merge_response(DUID, _encode_robot_reply(80, ["robot-own", "3549434"])))
+    assert merged.data == ["robot-own", "3549434", "3549431", "3878757"]
+
+
+def test_a_robot_error_reply_to_get_timer_summary_still_lists_the_stores_ids(ctx):
+    interceptor = timer_rpc.TimerRpcInterceptor(ctx)
+    interceptor(DUID, _encode_request("get_timer_summary", [], request_id=81))
+    reply = _decode_reply(interceptor.merge_response(DUID, _robot_error_frame(81)))
+    assert reply.api_error is None
+    assert reply.data == ["3549431", "3549434", "3878757"]
+
+
+def test_get_timer_summary_with_nothing_in_the_store_is_plain_forwarding(ctx):
+    _remove_all_jobs(ctx)
+    interceptor = timer_rpc.TimerRpcInterceptor(ctx)
+    assert interceptor(DUID, _encode_request("get_timer_summary", [], request_id=82)) is None
+    assert interceptor.merge_response(DUID, _encode_robot_reply(82, ["robot-own"])) is None
+
+
+@pytest.mark.parametrize("params", [["3549434"], "3549434", [["3549434"]], [3549434], {"data": ["3549434"]}])
+def test_get_timer_detail_of_a_stored_timer_is_answered_from_the_store(ctx, params):
+    interceptor = timer_rpc.TimerRpcInterceptor(ctx)
+    reply = _decode_reply(interceptor(DUID, _encode_request("get_timer_detail", params, request_id=83)))
+    # An all-rooms clean has no map of its own, which the app writes as map_index -1.
+    settings = {
+        "repeat": 1, "water_box_mode": 203, "segments": "0", "fan_power": 104, "mop_mode": 300,
+        "seq_type": 0, "map_index": -1,
+    }
+    assert reply.data == [["3549434", "off", ["00 11 * * 0,6", ["start_clean", settings]]]]
+
+
+@pytest.mark.parametrize("params", [["robot-own"], [], None])
+def test_get_timer_detail_the_store_cannot_answer_goes_to_the_robot(ctx, params):
+    interceptor = timer_rpc.TimerRpcInterceptor(ctx)
+    assert interceptor(DUID, _encode_request("get_timer_detail", params, request_id=84)) is None
+    own = ["robot-own", "on", ["0 6 * * *", ["start_clean", {"repeat": 1}]]]
+    assert interceptor.merge_response(DUID, _encode_robot_reply(84, [own])) is None
+
+
+def test_get_timer_detail_for_robot_and_stored_timers_merges_both(ctx):
+    interceptor = timer_rpc.TimerRpcInterceptor(ctx)
+    request = _encode_request("get_timer_detail", ["robot-own", "3549431"], request_id=85)
+    assert interceptor(DUID, request) is None
+    own = ["robot-own", "on", ["0 6 * * *", ["start_clean", {"repeat": 1}]]]
+    merged = _decode_reply(interceptor.merge_response(DUID, _encode_robot_reply(85, [own])))
+    assert merged.data[0] == own
+    assert [entry[0] for entry in merged.data] == ["robot-own", "3549431"]
+
+
+def test_a_timer_the_robot_listed_in_its_summary_is_edited_by_the_robot(ctx):
+    interceptor = timer_rpc.TimerRpcInterceptor(ctx)
+    interceptor(DUID, _encode_request("get_timer_summary", [], request_id=86))
+    interceptor.merge_response(DUID, _encode_robot_reply(86, ["legacy-1", "legacy-2"]))
+    # A detail reply for one timer does not make the server forget the other.
+    interceptor(DUID, _encode_request("get_timer_detail", ["legacy-2", "3549431"], request_id=87))
+    interceptor.merge_response(DUID, _encode_robot_reply(87, [["legacy-2", "on", ["0 9 * * *", ["start_clean", {}]]]]))
+
+    assert interceptor(DUID, _encode_request("set_timer", _edit_legacy_timer())) is None
+    assert all(str(j["id"]) != "legacy-1" for j in schedule_store.list_jobs(ctx, DUID))
+
+
 def _bridge_with_fallback(ctx, interceptor):
     return MqttTopicBridge(
         host="127.0.0.1", port=1883, logger=logging.getLogger("test.timer_fallback"),
@@ -486,7 +578,8 @@ def _bridge_with_fallback(ctx, interceptor):
     )
 
 
-def test_get_timer_is_answered_by_the_store_when_the_robot_stays_silent(ctx, monkeypatch):
+@pytest.mark.parametrize("method", ["get_timer", "get_timer_summary"])
+def test_get_timer_is_answered_by_the_store_when_the_robot_stays_silent(ctx, monkeypatch, method):
     monkeypatch.setattr(timer_rpc, "FALLBACK_SECONDS", 0.02)
     interceptor = timer_rpc.TimerRpcInterceptor(ctx)
     bridge = _bridge_with_fallback(ctx, interceptor)
@@ -499,7 +592,7 @@ def test_get_timer_is_answered_by_the_store_when_the_robot_stays_silent(ctx, mon
             sent.append((topic, payload))
 
     async def exercise():
-        request = SimpleNamespace(payload=_encode_request("get_timer", [], request_id=61), qos=0, retain=False)
+        request = SimpleNamespace(payload=_encode_request(method, [], request_id=61), qos=0, retain=False)
         await bridge._handle_cloud_message(Client(), request, cloud, cloud.topic_in)
         await asyncio.sleep(0.1)
 
@@ -507,7 +600,7 @@ def test_get_timer_is_answered_by_the_store_when_the_robot_stays_silent(ctx, mon
     assert [topic for topic, _ in sent][-1] == cloud.topic_out
     reply = _decode_reply(sent[-1][1])
     assert reply.request_id == 61
-    assert [entry[0] for entry in reply.data] == ["3549431", "3549434", "3878757"]
+    assert [entry[0] if method == "get_timer" else entry for entry in reply.data] == ["3549431", "3549434", "3878757"]
 
 
 def test_no_fallback_reply_is_sent_once_the_robot_has_answered(ctx, monkeypatch):
