@@ -511,6 +511,8 @@ class MqttTopicBridge:
                 )
             # Device uplink messages still flow to normal rr/d/i consumers.
             return
+        rewritten_by_duid: dict[str, bytes | None] = {}
+        is_retained = bool(getattr(message, "retain", False))
         for cloud_topic in cloud_targets:
             # If mqtt_usr changed for an already-known DID, bind the latest topic key.
             self._d_to_m[device_topic] = cloud_topic
@@ -518,17 +520,22 @@ class MqttTopicBridge:
 
             target_topic = cloud_topic.topic_out
             rewritten = None
-            if self._response_rewriter is not None and not bool(getattr(message, "retain", False)):
-                try:
-                    rewritten = self._response_rewriter(cloud_topic.duid, bytes(message.payload))
-                except Exception:  # noqa: BLE001
-                    self._logger.warning("MQTT response rewriter failed for %s", src_topic, exc_info=True)
+            if self._response_rewriter is not None and not is_retained:
+                if cloud_topic.duid not in rewritten_by_duid:
+                    try:
+                        rewritten_by_duid[cloud_topic.duid] = self._response_rewriter(
+                            cloud_topic.duid, bytes(message.payload),
+                        )
+                    except Exception:  # noqa: BLE001
+                        self._logger.warning("MQTT response rewriter failed for %s", src_topic, exc_info=True)
+                        rewritten_by_duid[cloud_topic.duid] = None
+                rewritten = rewritten_by_duid[cloud_topic.duid]
             await self._publish_mirror(client, message, target_topic, rewritten)
             self._logger.info(
                 "MQTT bridge d->m %s -> %s bytes=%d",
                 src_topic,
                 target_topic,
-                len(message.payload),
+                len(message.payload if rewritten is None else rewritten),
             )
 
     async def _run(self) -> None:

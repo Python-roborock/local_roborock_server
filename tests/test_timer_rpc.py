@@ -638,3 +638,54 @@ def test_get_timer_writes_sunday_as_zero(ctx):
     assert timer_rpc.device_cron("0 8 * * 5-7") == "0 8 * * 0,5,6"
     assert timer_rpc.device_cron("0 8 * * FRI-SUN") == "0 8 * * 0,5,6"
     assert timer_rpc.device_cron("0 8 * * 1,7") == "0 8 * * 0,1"
+
+
+def test_bridge_merges_get_timer_reply_for_all_cloud_sessions_sharing_a_duid(ctx):
+    # When multiple cloud sessions share a duid, merge_response must rewrite the reply for all of them.
+    interceptor = timer_rpc.TimerRpcInterceptor(ctx)
+    bridge = MqttTopicBridge(
+        host="127.0.0.1", port=1883, logger=logging.getLogger("test.timer_merge.multi_session"),
+        request_interceptor=interceptor, response_rewriter=interceptor.merge_response,
+    )
+    device = DeviceTopicKey(did="robot-did", mqtt_usr="robot-user")
+    bridge._remember_device_seen(device)
+    earlier_session = CloudTopicKey(rriot_u="runner-u", mqtt_username="runner-m", duid=DUID)
+    localrock_session = CloudTopicKey(rriot_u="localrock-u", mqtt_username="localrock-m", duid=DUID)
+    sent = []
+
+    class Client:
+        async def publish(self, topic, payload, **kwargs):
+            sent.append((topic, payload))
+
+    async def exercise():
+        client = Client()
+        # Earlier session registers in _m_to_d first (e.g. ScheduleRunner firing a job or HA polling).
+        status_req = SimpleNamespace(payload=_encode_request("get_status", [], request_id=10), qos=0, retain=False)
+        await bridge._handle_cloud_message(client, status_req, earlier_session, earlier_session.topic_in)
+
+        # LocalRock creates a schedule and then queries get_timer on its own session.
+        set_req = SimpleNamespace(
+            payload=_encode_request(
+                "set_timer",
+                [["1797190385", ["on", ["0 9 * * 1,2,3,4,5", ["start_clean", {}]]]]],
+                request_id=18829,
+            ),
+            qos=0,
+            retain=False,
+        )
+        await bridge._handle_cloud_message(client, set_req, localrock_session, localrock_session.topic_in)
+
+        get_req = SimpleNamespace(payload=_encode_request("get_timer", [], request_id=18837), qos=0, retain=False)
+        await bridge._handle_cloud_message(client, get_req, localrock_session, localrock_session.topic_in)
+        sent.clear()
+
+        # Robot answers with empty []; every session for this duid must receive the merged reply.
+        reply = SimpleNamespace(payload=_encode_robot_reply(18837, []), qos=0, retain=False)
+        await bridge._handle_device_message(client, reply, device, device.topic_in)
+
+    asyncio.run(exercise())
+    by_topic = dict(sent)
+    assert set(by_topic) == {earlier_session.topic_out, localrock_session.topic_out}
+    for topic in (earlier_session.topic_out, localrock_session.topic_out):
+        ids = [entry[0] for entry in _decode_reply(by_topic[topic]).data]
+        assert ids == ["3549431", "3549434", "3878757", "1797190385"]
