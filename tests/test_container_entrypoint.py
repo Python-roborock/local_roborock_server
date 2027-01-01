@@ -65,3 +65,15 @@ def test_run_entrypoint_prefers_compose_config_when_present(
     )
 
     assert calls == [compose_config]
+
+
+def test_copy_b01_devices_from_addon_config(tmp_path: Path) -> None:
+    addon_config = tmp_path / "config"
+    state_dir = tmp_path / "data" / "state"
+    container_entrypoint._copy_b01_devices(addon_config, state_dir)
+    assert not (state_dir / "b01_devices.json").exists()
+
+    addon_config.mkdir()
+    (addon_config / "b01_devices.json").write_text('{"devices": {}}', encoding="utf-8")
+    container_entrypoint._copy_b01_devices(addon_config, state_dir)
+    assert (state_dir / "b01_devices.json").read_text(encoding="utf-8") == '{"devices": {}}'

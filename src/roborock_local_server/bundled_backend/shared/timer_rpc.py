@@ -169,6 +169,9 @@ def handle_timer_request(
     robot_timers: Collection[str] = (),
 ) -> Any:
     """Apply one timer RPC to the store and return the RPC ``result`` value."""
+    if isinstance(params, dict) and "data" in params:
+        # Some app plugins (e.g. Saros 20) wrap the list: {"data": [...], "need_retry": 1}.
+        params = params["data"]
     if method == "get_timer":
         entries = (_timer_entry(job) for job in list_jobs(ctx, duid))
         return [entry for entry in entries if entry is not None]

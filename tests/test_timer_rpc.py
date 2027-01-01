@@ -352,6 +352,46 @@ def test_set_timer_layouts_with_a_status_still_work(ctx):
     assert _job(ctx, "a2")["enabled"] is False
 
 
+WRAPPED_SET_TIMER = {
+    "data": [[
+        "1797104326865",
+        ["38 22 * * 0,6", ["start_clean", {
+            "repeat": 1, "water_box_mode": 235, "segments": "2,1", "mop_mode": 300,
+            "fan_power": 102, "clean_mop": 1, "seq_type": 0, "map_index": 0,
+        }]],
+    ]],
+    "need_retry": 1,
+}
+
+
+def test_set_timer_wrapped_in_data_is_stored(ctx):
+    # Issue #349: the Saros 20 plugin sends params as {"data": [...], "need_retry": 1}.
+    assert timer_rpc.handle_timer_request(ctx, DUID, "set_timer", WRAPPED_SET_TIMER) == ["ok"]
+
+    job = _job(ctx, "1797104326865")
+    assert job["cron"] == "38 22 * * 0,6"
+    assert job["enabled"] is True
+    entry = job["param"]["params"][0]
+    assert (entry["fan_power"], entry["water_box_mode"], entry["segments"]) == (102, 235, "2,1")
+
+
+def test_interceptor_answers_a_wrapped_set_timer_with_ok(ctx):
+    reply = timer_rpc.TimerRpcInterceptor(ctx)(DUID, _encode_request("set_timer", WRAPPED_SET_TIMER))
+    response = _decode_reply(reply)
+    assert response.api_error is None
+    assert response.data == ["ok"]
+
+
+def test_upd_and_del_timer_wrapped_in_data_work(ctx):
+    wrapped_upd = {"data": [["3549431", "off"]], "need_retry": 1}
+    assert timer_rpc.handle_timer_request(ctx, DUID, "upd_timer", wrapped_upd) == ["ok"]
+    assert _job(ctx, "3549431")["enabled"] is False
+
+    wrapped_del = {"data": ["3549431"], "need_retry": 1}
+    assert timer_rpc.handle_timer_request(ctx, DUID, "del_timer", wrapped_del) == ["ok"]
+    assert all(str(j["id"]) != "3549431" for j in schedule_store.list_jobs(ctx, DUID))
+
+
 def test_patrol_timers_go_to_the_robot_instead_of_being_stored_as_cleans(ctx):
     interceptor = timer_rpc.TimerRpcInterceptor(ctx)
     assert interceptor(DUID, _encode_request("set_timer", OFFICIAL_PATROL_TIMER)) is None

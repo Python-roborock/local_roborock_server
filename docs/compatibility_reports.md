@@ -1,7 +1,8 @@
 # Compatibility report details
 
 These notes reconcile compatibility reports and their follow-up comments
-as of 15 November 2026. They supplement the [tested-vacuums table](tested_vacuums.md),
+as of 15 November 2026, with the reports filed up to 16 December 2026 in
+[Reports since November 2026](#reports-since-november-2026). They supplement the [tested-vacuums table](tested_vacuums.md),
 which retains earlier results. Observations are attributed to their reports;
 they are not independent hardware tests by the documentation author.
 
@@ -265,9 +266,9 @@ though query samples stayed at zero. The issuer was entered as **unknown**;
 
 Edge 2 Flow, **a328 as reported, `02.33.88`**, worked on the **v1.2.1 HA add-on**
 with Let's Encrypt issued by the separate HA add-on using DNS-01. It had never
-been connected to the official app/cloud, and mopping worked. Camera remains
-unverified: the reporter could not set the PIN and received a parameter error.
-Do not copy camera success from the differently named Curv 2 Flow.
+been connected to the official app/cloud, and mopping worked. The first camera
+attempt failed with a parameter error; the later cloud-free PIN and activation
+result is under [Qrevo Edge 2 Flow (a328)](#qrevo-edge-2-flow-a328).
 [#256 and follow-ups](https://github.com/Python-roborock/local_roborock_server/issues/256)
 
 ## Q8 Max+
@@ -309,11 +310,125 @@ OTA probing, not successful local onboarding of that model.
 [#48](https://github.com/Python-roborock/local_roborock_server/issues/48),
 [PR #96](https://github.com/Python-roborock/local_roborock_server/pull/96)
 
+## Reports since November 2026
+
+Most of these reports are on **v1.2.1** or **v1.3.0** with unmodified images.
+Several vacuums were onboarded with "New vacuum" in `start_onboarding_gui.py`
+without ever being registered to a Roborock account; LocalRock pairing still
+needs a cloud import first ([#296](https://github.com/Python-roborock/local_roborock_server/issues/296), [#332](https://github.com/Python-roborock/local_roborock_server/issues/332), [#363](https://github.com/Python-roborock/local_roborock_server/issues/363)).
+
+### Older S-series and Q7 Max
+
+S7 (a15) `02.16.12` behind Traefik rejected Let's Encrypt YR2 with `Unknown CA`
+and accepted Actalis RSA-2048; MQTT used TLS 1.0. [#277](https://github.com/Python-roborock/local_roborock_server/issues/277)
+
+A further S6 Pure (a08) `02.13.68` worked with the server's built-in Actalis
+automation (90-day EAB pair) on v1.2.1, with HA maps and consumables. Mop
+intensity showed `unknown`. [Follow-up](https://github.com/Python-roborock/local_roborock_server/issues/191#issuecomment-7575967445)
+
+Q7 Max (a38) `02.09.18` on v1.2.1 rejected ZeroSSL with a TLS alert and accepted
+Actalis RSA-2048 on both ports; `02.09.06` also worked with Actalis on the HA
+add-on. The vacuum made no connection until `rr.<domain>` (the `token.r` host
+without `api-`) resolved to the server as well as `api-rr.<domain>`. A third
+unit on `02.09.18` and v1.3.0 joins Wi-Fi, takes a DHCP lease and then sends no
+DNS, NTP or TCP traffic in most cycles; a timezone link like the S6 Pure case in
+[#191](https://github.com/Python-roborock/local_roborock_server/issues/191) is suspected but not shown. That troubleshooting is still open in [#317](https://github.com/Python-roborock/local_roborock_server/issues/317).
+
+### Saros 10R (a144) and Saros 10R Complete (a232)
+
+Three greenfield a144 units on `02.49.20` and v1.3.0 worked: ZeroSSL ([#357](https://github.com/Python-roborock/local_roborock_server/issues/357),
+[#348](https://github.com/Python-roborock/local_roborock_server/issues/348)) and a provided Let's Encrypt YR1 certificate ([#343](https://github.com/Python-roborock/local_roborock_server/issues/343)). Mapping,
+map editing, HA room cleaning and remote driving worked. Camera results are in
+[Camera](camera.md#reported-camera-results); on this firmware the camera
+bootstraps from `token.r`, not `country_domain`.
+
+On `02.52.86`, a144 accepted ZeroSSL ([#286](https://github.com/Python-roborock/local_roborock_server/issues/286)). The a232 Saros 10R Complete
+on the same firmware accepted a ZeroSSL ECC wildcard and streamed video;
+LocalRock hides its camera entry because the app does not list a232. [#342](https://github.com/Python-roborock/local_roborock_server/issues/342)
+
+### Saros 20 family (a288, a279, a296)
+
+Saros 20 (a288) `02.55.44` onboarded factory-new with ZeroSSL in three cycles,
+with official-iOS and go2rtc live view ([#302](https://github.com/Python-roborock/local_roborock_server/issues/302)). Let's Encrypt worked on
+`02.47.62` and kept working after an update to `02.57.88`; LocalRock and HA kept
+showing the old version ([#275](https://github.com/Python-roborock/local_roborock_server/issues/275)). Saros 20 Set (a288) paired through
+LocalRock with ZeroSSL on a `main` build after the CLI did not complete ([#320](https://github.com/Python-roborock/local_roborock_server/issues/320)).
+
+Saros 20 Sonic (a279) now has Let's Encrypt results: `02.54.28` with an ECDSA
+YE2 chain and WAN left open ([#305](https://github.com/Python-roborock/local_roborock_server/issues/305)), and `02.56.60` with YE1 behind Caddy in
+`external_tls` mode ([#327](https://github.com/Python-roborock/local_roborock_server/issues/327)). `02.58.82` also accepted Actalis ([#317](https://github.com/Python-roborock/local_roborock_server/issues/317)).
+
+Saros 20 Neo (a296) `02.33.88` worked greenfield on the HA add-on with a
+Let's Encrypt ECDSA P-384 certificate from the DuckDNS add-on, WAN blocked before
+the first Wi-Fi join ([#296](https://github.com/Python-roborock/local_roborock_server/issues/296)). In [#139](https://github.com/Python-roborock/local_roborock_server/issues/139), the server's built-in catalog maps
+a296 to "Qrevo Edge 3 Pro", so an iOS app without a cloud import showed no
+Remote Viewing; a cloud import gave the Saros 20 Neo product ID instead. That
+thread also documents room splitting and renaming with `split_segment` and
+`name_segment` inside `start_edit_map` / `end_edit_map`.
+
+### Qrevo Edge 2, QX Revo Ultra 2 (a298) and Qrevo Edge 2 Pro (a226)
+
+a298 `02.15.44` is now reported with ZeroSSL ([#304](https://github.com/Python-roborock/local_roborock_server/issues/304), [#306](https://github.com/Python-roborock/local_roborock_server/issues/306), [#345](https://github.com/Python-roborock/local_roborock_server/issues/345)),
+Let's Encrypt RSA-2048 ([#359](https://github.com/Python-roborock/local_roborock_server/issues/359)) and ECDSA YE1 ([#347](https://github.com/Python-roborock/local_roborock_server/issues/347), [#363](https://github.com/Python-roborock/local_roborock_server/issues/363)). Query
+samples stay at 0 and the key comes from header samples; first contact takes
+3–4 minutes after the Wi-Fi packet. [#304](https://github.com/Python-roborock/local_roborock_server/issues/304) ran full vacuum-then-mop cleans
+and documents the `app_start_patrol` video-patrol command. [#347](https://github.com/Python-roborock/local_roborock_server/issues/347) ran on
+Kubernetes behind Traefik and needed `alpnProtocols: [http/1.1]` on the HTTPS
+route, because Traefik's default `h2` broke LocalRock and curl.
+
+Qrevo Edge 2 Pro (a226) was updated from `02.43.62` to `02.45.78` through the
+local server with an own build of the unmerged firmware-update PR #255; HA,
+camera, Matter and the official iOS app kept working. This is a custom-build
+result. [#321](https://github.com/Python-roborock/local_roborock_server/issues/321)
+
+### Qrevo Edge 2 Flow (a328)
+
+`02.24.36` worked with Let's Encrypt on v1.2.1 and a `main` build, never on the
+cloud, with map editing, room/zone cleaning and dock functions ([#334](https://github.com/Python-roborock/local_roborock_server/issues/334),
+[#290](https://github.com/Python-roborock/local_roborock_server/issues/290)). [#290](https://github.com/Python-roborock/local_roborock_server/issues/290) used a Tailscale MagicDNS name with `tailscale cert` instead
+of an owned domain; the name must still resolve to the LAN IP on the vacuum's
+network. `02.29.06` worked after the vacuum was first added to the cloud
+([#303](https://github.com/Python-roborock/local_roborock_server/issues/303)); `02.33.88` worked with Let's Encrypt on the HA add-on ([#287](https://github.com/Python-roborock/local_roborock_server/issues/287)).
+Cloud-free PIN setup and camera activation, previously unverified, now work
+on `02.33.88` and `02.29.06`, with go2rtc video and two-way audio on v1.3.0.
+[#256 follow-ups](https://github.com/Python-roborock/local_roborock_server/issues/256#issuecomment-7041941673)
+
+### Qrevo EdgeT and QX Revo Ultra (a197)
+
+EdgeT `02.19.42` worked with ZeroSSL on the HA add-on ([#332](https://github.com/Python-roborock/local_roborock_server/issues/332)) and Let's
+Encrypt ([#337](https://github.com/Python-roborock/local_roborock_server/issues/337)); `02.33.88` worked greenfield with Let's Encrypt YR2
+([#326](https://github.com/Python-roborock/local_roborock_server/issues/326)). The Costco QX Revo Ultra on `02.21.66` worked with Let's Encrypt YR2
+on TrueNAS, with HA segment mapping for all rooms ([#323](https://github.com/Python-roborock/local_roborock_server/issues/323)).
+
+### Other Qrevo models
+
+Qrevo Curv (a135) `02.28.60` has a three-month WAN-blocked report on v1.2.1 with
+daily HA/Node-RED use. The vacuum reopens its MQTT session once a day, so the
+first command of an automation should retry; the cleaning mode reverts to
+`vac_and_mop` after every job; `set_mop_template_id` is unsupported. [#329](https://github.com/Python-roborock/local_roborock_server/issues/329)
+
+Qrevo Edge 3 Pro (a296) `02.27.04` worked with provided Let's Encrypt and 42 HA
+entities, alongside the Curv on the same server ([#328](https://github.com/Python-roborock/local_roborock_server/issues/328)). This conflicts with
+the QRevo 3 Pro Let's Encrypt failure in #170 on the same model code and
+firmware; both results are kept.
+
+Qrevo 5AE (a170) `02.16.64` worked with ZeroSSL on v1.3.0 and did not need the
+`lab_status` workaround. Deleting the cloud HA entry and re-adding it with
+Region: Manual restored entity IDs and areas, because HA restores deleted
+registry entries for 30 days. [#346](https://github.com/Python-roborock/local_roborock_server/issues/346)
+
+Qrevo S Pro (a326) `02.33.88` worked greenfield with ZeroSSL ([#316](https://github.com/Python-roborock/local_roborock_server/issues/316)).
+QX Revo (QX0PEA) `02.20.60` needed a ZeroSSL **ECDSA** certificate for MQTT;
+RSA failed on cipher negotiation and Let's Encrypt failed on MQTT ([#269](https://github.com/Python-roborock/local_roborock_server/issues/269)).
+
 ## Follow-up work remains separate
 
 Recording a result does not implement the requested fixes. In particular, the
 admin-password UI (#110), HA external TLS (#119), Saros 20 Neo import/mode issues
 (#139), zone coordinates (#148), onboarding status (#171), missing HA entities
-(#191), room renaming (#192), and Edge 2 Flow camera/PIN setup (#256) remain
-separate from the compatibility rows. Custom plugin and identity workarounds
+(#191) and room renaming (#192) remain
+separate from the compatibility rows. So do the a144 camera preflight using
+`country_domain` ([#348](https://github.com/Python-roborock/local_roborock_server/issues/348)),
+the a296 catalog name ([#139](https://github.com/Python-roborock/local_roborock_server/issues/139)) and the
+Q7 Max stall after Wi-Fi join ([#317](https://github.com/Python-roborock/local_roborock_server/issues/317)). Custom plugin and identity workarounds
 (#221/#222 referenced by #223) are not stock-release guarantees.

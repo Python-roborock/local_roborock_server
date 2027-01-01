@@ -10,6 +10,7 @@ import secrets
 from typing import Any
 from urllib.parse import urlsplit
 
+from . import b01_bootstrap
 from .bootstrap_crypto import BootstrapEncryptor
 from .device_key_recovery import DeviceKeyCache
 from .http_helpers import pick_first
@@ -67,6 +68,8 @@ class ServerContext:
     mqtt_jsonl: Path
     loggers: dict[str, logging.Logger]
     key_state_file: Path | None = None
+    # Imported B01 (Q7) bootstrap secrets; see shared/b01_bootstrap.py.
+    b01_devices_file: Path | None = None
     bootstrap_encryption_enabled: bool = True
     runtime_state: RuntimeState | None = None
     runtime_credentials: RuntimeCredentialsStore | None = None
@@ -167,6 +170,9 @@ class ServerContext:
         if not encrypted:
             return None
         return {"code": 200, "result": encrypted}
+
+    def b01_device(self, did: str) -> dict[str, str] | None:
+        return b01_bootstrap.load_device(self.b01_devices_file, did)
 
     def known_bootstrap_dids(self) -> list[str]:
         if self._device_key_cache is not None:

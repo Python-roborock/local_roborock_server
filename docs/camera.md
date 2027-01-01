@@ -7,7 +7,9 @@ Camera bootstrap, authentication and TURN all need to work.
 ## Bootstrap DNS, ports and certificates
 
 Bootstrap depends on firmware. The tested Saros 10R (`roborock.vacuum.a144`,
-FCC/US firmware) uses the onboarding region (`country_domain`). Qrevo MaxV
+FCC/US firmware `02.33.88`) uses the onboarding region (`country_domain`).
+The a144 on EU firmware `02.49.20` and the Saros 10R Complete (a232) on
+`02.52.86` use `token.r` instead ([#348](https://github.com/Python-roborock/local_roborock_server/issues/348), [#342](https://github.com/Python-roborock/local_roborock_server/issues/342)). Qrevo MaxV
 (`roborock.vacuum.a87`) was observed using `token.r`, including its explicit
 port, even when a separate camera domain was supplied.
 
@@ -28,6 +30,10 @@ that putting a hostname in `country_domain` prevented onboarding; that setup use
 a short `token.r` and a normal region instead.
 
 After device selection, onboarding checks the observed input for a87 and a144.
+The a144 check covers only `country_domain`, so for a144 firmware that uses
+`token.r`, keep the camera domain and the `token.r` host the same short name
+(for example onboard `api-r.example.com:443`, giving `token.r = r.example.com/`),
+as in [#348](https://github.com/Python-roborock/local_roborock_server/issues/348).
 For an unknown model or a new vacuum whose model is not known yet, it checks
 both inputs conservatively; configure both endpoints or first identify the model.
 The initial configuration check only tests the API and MQTT listeners. Camera
@@ -135,9 +141,22 @@ from an initial status of `385`, followed by a robot-reported status of `8613`,
 without the Saros-style physical activation. An a226 report started at `257` and
 observed `[385]`, `[417]`, then `[4513]`; setting the PIN alone had not enabled
 remote viewing. These are captured sequences for those devices, not universal
-values to copy onto another model. First-time cloud-free PIN setup remains
-unverified for the Edge 2 Flow in
-[#256](https://github.com/Python-roborock/local_roborock_server/issues/256).
+values to copy onto another model.
+
+First-time PIN setup and activation without the official app or cloud are now
+reported on the Qrevo EdgeT (a197), Qrevo Edge 2 Flow (a328), QX Revo Ultra 2
+(a298) and Saros 10R (a144), all through Home Assistant's `vacuum.send_command`:
+
+1. `set_homesec_password` with
+   `{"old_password": "", "new_password": "<md5 of the PIN digits>", "enable_password": 1}`.
+   Without `enable_password` the EdgeT answered `-10005`.
+2. `set_camera_status` with `[385]`, `[417]`, then `[4513]`, then press Power on
+   the robot within about a minute. The robot announces that remote viewing is on
+   and `camera_status` becomes `8613`.
+
+Without a PIN, `check_homesec_password` fails with `-10007`. The PIN and
+activation survived re-onboarding on the a144.
+[#337](https://github.com/Python-roborock/local_roborock_server/issues/337), [#256 follow-up](https://github.com/Python-roborock/local_roborock_server/issues/256#issuecomment-7041941673), [#359](https://github.com/Python-roborock/local_roborock_server/issues/359), [#348](https://github.com/Python-roborock/local_roborock_server/issues/348)
 
 ## Reported camera results
 
@@ -160,6 +179,15 @@ preflight does not automatically recognize every model in this table.
 | Qrevo Edge 2 Pro / cloud alias Curv 2 Pro (a226), `02.43.62` | Short `token.r`, Let's Encrypt, custom product/plugin fixes | Official iOS and go2rtc video; two-way audio when microphone stream starts the producer. Cloud-app activation; relay versus direct media untested. | [#223](https://github.com/Python-roborock/local_roborock_server/issues/223) |
 | Qrevo Edge 2 Pro (a226), `02.43.62` | Custom apex-host/bootstrap server, Let's Encrypt, custom L01 bridge and modified go2rtc | Fresh video/two-way audio with WAN blocked, recovery after host reboot. Controls/maps and first-time cloud-free activation untested. | [#239](https://github.com/Python-roborock/local_roborock_server/issues/239) |
 | China P20 (a184), factory `02.22.56` | Custom certificate/interception setup; see [partial results](tested_vacuums.md#partial-compatibility-and-custom-setups) | Local camera reported; the mangled-hostname/SAN result does not establish a normal owned-domain certificate path. | [#229](https://github.com/Python-roborock/local_roborock_server/issues/229), [#230](https://github.com/Python-roborock/local_roborock_server/issues/230) |
+| Qrevo EdgeT (a197), `02.19.42` | Short `token.r` on port 443 behind nginx, provided Let's Encrypt RSA-4096 and coturn | go2rtc video and audio from the robot. Activated locally with `set_camera_status` `[385]`, `[417]`, `[4513]` and Power; PIN set with `set_homesec_password`. Relayed media and talking to the robot untested. | [#337](https://github.com/Python-roborock/local_roborock_server/issues/337) |
+| Saros 10R (a144), `02.49.20` EU, greenfield | `token.r` (`r.example.com/`, 15 characters, port 443 via a TCP forward); HA add-on with provided TURN | go2rtc video through the TURN relay; PIN and activation set locally. A 26-character `token.r` failed with `-10014`. Remote driving also worked. | [#348](https://github.com/Python-roborock/local_roborock_server/issues/348), [#343 follow-up](https://github.com/Python-roborock/local_roborock_server/issues/343#issuecomment-7652682178) |
+| Saros 10R Complete (a232), `02.52.86` EU | `token.r` (portless), ZeroSSL ECC, provided TURN; `country_domain` not used | go2rtc video through the relay, also while docked; existing PIN, no activation needed. A 16-character `token.r` failed with `-10014`. | [#342](https://github.com/Python-roborock/local_roborock_server/issues/342) |
+| Saros 20 (a288), `02.55.44` | ZeroSSL; details not reported | Official iOS app and go2rtc live view after factory-new onboarding. | [#302](https://github.com/Python-roborock/local_roborock_server/issues/302) |
+| Qrevo Edge 2 (a298), `02.15.44` | `token.r` on 443 (`rr.<domain>/`), ZeroSSL, provided TURN | go2rtc video with the existing PIN; remote view had been activated in the official app before migration. | [#304](https://github.com/Python-roborock/local_roborock_server/issues/304) |
+| Qrevo Edge 2 (a298), `02.15.44`, long hostname | Truncated `token.r` hostname served on 443 with a compromised-intermediate certificate | go2rtc video and two-way audio without re-onboarding; custom certificate path, see [partial results](tested_vacuums.md#partial-compatibility-and-custom-setups). | [#345](https://github.com/Python-roborock/local_roborock_server/issues/345) |
+| QX Revo Ultra 2 (a298), `02.15.44`, greenfield | 13-character `token.r` on 443 behind a reverse proxy, Let's Encrypt RSA-4096, provided TURN | go2rtc video in HA; PIN and activation set locally. Two-way audio untested. | [#359 follow-up](https://github.com/Python-roborock/local_roborock_server/issues/359#issuecomment-7714767848) |
+| Qrevo Edge 2 Flow (a328), `02.33.88` and `02.29.06` | v1.3.0 | go2rtc video and two-way audio after local PIN and activation; the microphone stream must start the producer. | [#256 follow-ups](https://github.com/Python-roborock/local_roborock_server/issues/256#issuecomment-7495429822) |
+| Qrevo Edge 2 Pro (a226), `02.45.78` | Custom build with the firmware-update PR | Camera and voice chat kept working after a local firmware update without re-enabling remote view. | [#321](https://github.com/Python-roborock/local_roborock_server/issues/321) |
 
 The ordinary short-hostname setup above remains the documented path for publicly
 issued certificates on domains you control. The a184 report reached a longer,

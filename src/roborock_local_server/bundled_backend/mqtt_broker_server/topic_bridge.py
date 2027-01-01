@@ -277,7 +277,8 @@ class MqttTopicBridge:
         stale_cloud_routes: list[tuple[CloudTopicKey, DeviceTopicKey, str]] = []
         for cloud_topic, mapped_device in self._m_to_d.items():
             expected_did = self._duid_to_did.get(cloud_topic.duid, "")
-            if expected_did and mapped_device.did != expected_did:
+            # B01 robots (Q7) use their DUID as the device topic id.
+            if expected_did and mapped_device.did not in (expected_did, cloud_topic.duid):
                 stale_cloud_routes.append((cloud_topic, mapped_device, expected_did))
         for cloud_topic, mapped_device, expected_did in stale_cloud_routes:
             self._m_to_d.pop(cloud_topic, None)
@@ -290,10 +291,19 @@ class MqttTopicBridge:
                 expected_did,
             )
 
+    def _duids_for_device(self, device_topic: DeviceTopicKey) -> list[str]:
+        if device_topic.did in self._duid_to_did:
+            # B01 robots (Q7) use their DUID as the device topic id.
+            return [device_topic.did]
+        return [duid for duid, did in self._duid_to_did.items() if did == device_topic.did]
+
     def _resolve_device_for_cloud(self, cloud_topic: CloudTopicKey) -> DeviceTopicKey | None:
         if self._fixed_device is not None:
             return self._fixed_device
 
+        # B01 robots (Q7) use their DUID as the device topic id: an exact match.
+        if (direct := self._latest_seen_device_for_did(cloud_topic.duid)) is not None:
+            return direct
         self._refresh_duid_to_did_map()
         mapped_did = self._duid_to_did.get(cloud_topic.duid, "")
         if mapped_did:
@@ -331,7 +341,7 @@ class MqttTopicBridge:
         if len(did_matches) == 1:
             return did_matches[0]
         self._refresh_duid_to_did_map()
-        mapped_duids = [duid for duid, did in self._duid_to_did.items() if did == device_topic.did]
+        mapped_duids = self._duids_for_device(device_topic)
         if len(mapped_duids) == 1:
             mapped_duid = mapped_duids[0]
             duid_matches = [
@@ -374,7 +384,7 @@ class MqttTopicBridge:
             return targets
 
         self._refresh_duid_to_did_map()
-        mapped_duids = [duid for duid, did in self._duid_to_did.items() if did == device_topic.did]
+        mapped_duids = self._duids_for_device(device_topic)
         if len(mapped_duids) == 1:
             mapped_duid = mapped_duids[0]
             duid_matches = [

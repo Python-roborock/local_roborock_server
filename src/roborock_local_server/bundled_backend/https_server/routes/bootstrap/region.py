@@ -5,7 +5,8 @@ from typing import Any
 
 from shared.context import split_host_port
 from shared.context import ServerContext
-from shared.http_helpers import wrap_response
+from shared import b01_bootstrap
+from shared.http_helpers import route_header, wrap_response
 
 from .service import request_host_override
 
@@ -29,6 +30,14 @@ def build(
     mqtt_host = override_host or ctx.mqtt_host
     api_url = ctx.api_url(host=api_host, port=override_port if override_host else None)
     mqtt_url = ctx.mqtt_url(host=mqtt_host)
+    b01_device = ctx.b01_device(did)
+    if b01_device is not None:
+        # B01 (Q7) wants only these two keys, AES-encrypted with its own secret.
+        return b01_bootstrap.encrypt_result(
+            b01_device["secret"],
+            route_header(query_params, "nonce"),
+            {"apiUrl": api_url, "mqttUrl": mqtt_url},
+        )
     region_payload = {
         "apiUrl": api_url,
         "mqttUrl": mqtt_url,
