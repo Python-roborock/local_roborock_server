@@ -321,7 +321,9 @@ class DeviceSnapshotStore:
         if isinstance(version, str) and version and _SAFE_DUID.match(duid or ""):
             with self._lock:
                 self._entry(duid)["firmware_version"] = version
-                self._touch(duid, force_flush=True)
+                due = self._touch(duid, force_flush=True)
+            if due:
+                self.flush()
 
     def record_status_result(self, duid: str, result: Any) -> None:
         """The answer to ``get_status``."""
