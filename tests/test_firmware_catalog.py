@@ -118,6 +118,18 @@ def test_entries_are_deduped_per_model_and_version_and_never_removed(tmp_path) -
     assert "02.33.48" in json.loads((tmp_path / "catalog.json").read_text(encoding="utf-8"))["models"][MODEL]
 
 
+def test_a_version_is_found_and_completed_whatever_its_leading_zeros(tmp_path) -> None:
+    catalog = FirmwareCatalog(tmp_path / "catalog.json")
+    catalog.add(MODEL, "02.33.48", source="cloud_offer")
+    assert catalog.entry(MODEL, "2.33.48")["version"] == "02.33.48"
+    assert catalog.entry(MODEL, "2.33.4") is None
+
+    added = catalog.add(MODEL, "2.33.48", source="probe", url=OLD_URL, md5=OLD_MD5)
+
+    assert added["version"] == "02.33.48" and added["md5"] == OLD_MD5
+    assert [e["version"] for e in catalog.versions(MODEL)] == ["02.33.48"]
+
+
 def test_released_is_kept_and_never_overwritten_by_an_empty_value(tmp_path) -> None:
     catalog = FirmwareCatalog(tmp_path / "catalog.json")
     catalog.add(MODEL, "02.33.48", source="probe", released="2025-07-25T06:27:35Z")

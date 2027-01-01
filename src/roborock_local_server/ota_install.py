@@ -228,6 +228,7 @@ class OtaInstaller:
         entry = self.catalog.entry(model, version)
         if entry is None:
             return {"started": False, "reason": f"{version} is not in the firmware catalog for {model}"}
+        version = str(entry.get("version") or version)  # the cloud only knows the spelling the catalog has
         if self._is_downgrade(version, reported) and not (confirm and firmware_versions.same(confirm_version, version)):
             return {
                 "started": False, "needs_confirmation": True, "version": version,

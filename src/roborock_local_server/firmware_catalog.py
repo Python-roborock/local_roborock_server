@@ -32,6 +32,13 @@ def _newest_first(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return sorted(entries, key=lambda entry: firmware_versions.parse(entry["version"]) or (), reverse=True)
 
 
+def _stored_name(versions: dict[str, Any], version: str) -> str:
+    """The spelling the catalog already uses for this version, so 2.35.52 finds 02.35.52; else the one given."""
+    if version in versions:
+        return version
+    return next((known for known in versions if firmware_versions.same(known, version)), version)
+
+
 class FirmwareCatalog:
     """A JSON file: ``{"models": {model: {version: entry}}, "robots": {duid: last install}}``."""
 
@@ -70,6 +77,7 @@ class FirmwareCatalog:
         with self._lock:
             data = self._load()
             versions = data["models"].setdefault(model, {})
+            version = _stored_name(versions, version)
             entry = versions.get(version)
             if entry is None:
                 entry = versions[version] = {"model": model, "version": version, "first_seen": _now(), "sources": []}
@@ -87,7 +95,8 @@ class FirmwareCatalog:
             return dict(entry)
 
     def entry(self, model: str, version: str) -> dict[str, Any] | None:
-        found = self._load()["models"].get(model, {}).get(version)
+        versions = self._load()["models"].get(model, {})
+        found = versions.get(_stored_name(versions, version))
         return dict(found) if isinstance(found, dict) else None
 
     def versions(self, model: str) -> list[dict[str, Any]]:
