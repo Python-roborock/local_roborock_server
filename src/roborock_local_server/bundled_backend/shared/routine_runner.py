@@ -529,6 +529,12 @@ class _RoutineMqttClient:
             return 18830
         return _as_int(creds.bootstrap_value("mqtt_backend_port", 18830), 18830)
 
+    def _mqtt_backend_host(self) -> str:
+        creds = self._context.runtime_credentials
+        if creds is None:
+            return "127.0.0.1"
+        return str(creds.bootstrap_value("mqtt_backend_host", "") or "").strip() or "127.0.0.1"
+
     def _create_rriot(self, *, localkey: str) -> RRiot:
         creds = self._context.runtime_credentials
         api_host = (
@@ -543,6 +549,7 @@ class _RoutineMqttClient:
         mqtt_passwd = (
             str(creds.bootstrap_value("mqtt_passwd", "") or "") if creds is not None else self._context.mqtt_passwd
         ) or self._context.mqtt_passwd
+        backend_host = self._mqtt_backend_host()
         backend_port = self._mqtt_backend_port()
 
         return RRiot(
@@ -553,7 +560,7 @@ class _RoutineMqttClient:
             r=Reference(
                 r=self._context.region.upper(),
                 a=self._context.api_url(host=api_host),
-                m=f"tcp://127.0.0.1:{backend_port}",
+                m=f"tcp://{backend_host}:{backend_port}",
                 l=self._context.wood_url(host=wood_host),
             ),
         )

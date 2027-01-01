@@ -187,6 +187,7 @@ class RuntimeCredentialsStore:
         "mqtt_clientid",
         "https_port",
         "mqtt_tls_port",
+        "mqtt_backend_host",
         "mqtt_backend_port",
     )
 
