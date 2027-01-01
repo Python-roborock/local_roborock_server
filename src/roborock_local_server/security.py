@@ -114,8 +114,6 @@ def restrict_runtime_file_modes() -> None:
     device_key_state.json and the decompiled_*.jsonl traces -- stay private however the
     process was launched.  On Windows the POSIX mode has no meaning, so it is skipped.
     """
-    import os
-
     if os.name != "nt":
         os.umask(0o077)
 

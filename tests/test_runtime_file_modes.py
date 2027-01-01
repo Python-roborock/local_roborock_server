@@ -99,6 +99,7 @@ def test_startup_hardening_tightens_files_from_older_installs(tmp_path):
         cloudflare_token_file=state / "cloudflare_token",
         acme_eab_kid_file=state / "acme_eab_kid",
         acme_eab_hmac_key_file=state / "acme_eab_hmac_key",
+        metrics_bearer_token_file=state / "metrics_token",
         cert_file=certs / "fullchain.pem",
         key_file=certs / "privkey.pem",
     )
@@ -139,6 +140,7 @@ def _make_paths(tmp_path):
         cloudflare_token_file=state / "cloudflare_token",
         acme_eab_kid_file=state / "acme_eab_kid",
         acme_eab_hmac_key_file=state / "acme_eab_hmac_key",
+        metrics_bearer_token_file=state / "metrics_token",
         cert_file=certs / "fullchain.pem",
         key_file=certs / "privkey.pem",
     )
