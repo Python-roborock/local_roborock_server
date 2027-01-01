@@ -66,6 +66,20 @@ def test_the_previous_version_is_reinstalled_from_the_remembered_package(tmp_pat
     assert supervisor.ota_installer.catalog.robot("robot")["previous_version"] == "02.35.52"
 
 
+def test_a_version_named_without_its_leading_zero_is_installed(tmp_path, monkeypatch, robot) -> None:
+    supervisor, store = _supervisor(tmp_path, monkeypatch, reported="02.35.52", extra=ON)
+    _remember(supervisor)
+
+    started = _install(
+        supervisor, store, robot, lambda: supervisor.ota_installer.start_version("robot", "2.33.48", True, "2.33.48"), "02.33.48",
+    )
+
+    assert started == {"started": True, "version": "02.33.48"}
+    asked = [params["version"] for path, params in supervisor.cloud_manager.asked if path == "/user/devices/robot/fw"]
+    assert "02.33.48" in asked and "2.33.48" not in asked  # the cloud is asked by the catalog's spelling
+    assert robot.downloads == [OLD_URL]
+
+
 def test_any_catalog_version_can_be_picked_from_the_app_route(tmp_path, monkeypatch, robot) -> None:
     supervisor, store = _supervisor(tmp_path, monkeypatch, reported="02.35.52", extra=ON)
     _remember(supervisor)
