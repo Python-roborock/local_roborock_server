@@ -5,13 +5,19 @@ from __future__ import annotations
 from collections import Counter
 from datetime import datetime, timezone
 import json
+import os
 from pathlib import Path
 import secrets
 import threading
+import time
 from typing import Any
 from urllib.parse import parse_qs
 
 from .data_helpers import utcnow_iso
+
+
+# A robot's last-seen time changes with every message; on its own it is saved at most this often.
+LAST_SEEN_SAVE_INTERVAL_S = 60.0
 
 
 def _clean_str(value: Any) -> str:
@@ -40,6 +46,25 @@ def _load_json(path: Path) -> dict[str, Any]:
     except (OSError, json.JSONDecodeError):
         return {}
     return parsed if isinstance(parsed, dict) else {}
+
+
+def _write_atomic(path: Path, text: str) -> None:
+    """Replace the file in one step, so an interrupted write never leaves it empty or cut short."""
+    mode = path.stat().st_mode & 0o777 if path.exists() else None
+    partial = path.with_name(path.name + ".tmp")
+    try:
+        # The file holds local keys, so the partial one is never readable by more users than the original.
+        partial.unlink(missing_ok=True)
+        descriptor = os.open(partial, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666 if mode is None else mode)
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        if mode is not None:
+            os.chmod(partial, mode)
+        os.replace(partial, path)
+    finally:
+        partial.unlink(missing_ok=True)
 
 
 def _extract_pid_from_key_state_item(item: dict[str, Any]) -> str:
@@ -204,6 +229,8 @@ class RuntimeCredentialsStore:
         self._lock = threading.RLock()
         self._base: dict[str, Any] = {"schema_version": 2}
         self._devices: list[dict[str, str]] = []
+        self._last_seen_unsaved = False
+        self._last_save_at: float | None = None
 
         self._load()
 
@@ -260,7 +287,15 @@ class RuntimeCredentialsStore:
         payload["updated_at"] = utcnow_iso()
         payload["devices"] = self.devices()
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+        _write_atomic(self.path, json.dumps(payload, indent=2) + "\n")
+        self._last_seen_unsaved = False
+        self._last_save_at = time.monotonic()
+
+    def flush(self) -> None:
+        """Save last-seen times still held in memory; everything else is saved when it changes."""
+        with self._lock:
+            if self._last_seen_unsaved:
+                self._save_locked()
 
     def bootstrap_value(self, key: str, default: Any = "") -> Any:
         with self._lock:
@@ -460,12 +495,18 @@ class RuntimeCredentialsStore:
                 ("device_mqtt_usr", normalized_device_mqtt_usr),
                 ("device_mqtt_pass", normalized_device_mqtt_pass),
                 ("last_nc_at", normalized_last_nc_at),
-                ("last_mqtt_seen_at", normalized_last_mqtt_seen_at),
             ):
                 if not value or device.get(key) == value:
                     continue
                 device[key] = value
                 changed = True
+
+            previous_seen_at = device.get("last_mqtt_seen_at")
+            seen_again = bool(normalized_last_mqtt_seen_at) and normalized_last_mqtt_seen_at != previous_seen_at
+            if seen_again:
+                device["last_mqtt_seen_at"] = normalized_last_mqtt_seen_at
+                # The first sighting is saved at once: after a restart it marks the robot as onboarded.
+                changed = changed or not previous_seen_at
 
             if normalized_localkey and device.get("localkey") != normalized_localkey:
                 device["localkey"] = normalized_localkey
@@ -480,9 +521,12 @@ class RuntimeCredentialsStore:
                     device["local_key_source"] = "server_assigned"
                 changed = True
 
-            if changed:
+            if changed or seen_again:
                 device["updated_at"] = utcnow_iso()
-                self._save_locked()
+                self._last_seen_unsaved = True
+                due = self._last_save_at is None or time.monotonic() - self._last_save_at >= LAST_SEEN_SAVE_INTERVAL_S
+                if changed or due:
+                    self._save_locked()
             return dict(device)
 
     def link_did_to_duid(
