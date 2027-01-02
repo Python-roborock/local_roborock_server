@@ -58,6 +58,15 @@ for upgrade behavior and storage estimates.
 - For `tls_mode: provided`, certificates from the official Home Assistant Let's Encrypt add-on are stored in `/ssl` (e.g. `/ssl/fullchain.pem` and `/ssl/privkey.pem`). If you manage certificates in another add-on such as Nginx Proxy Manager, you can point `cert_file` and `key_file` at that add-on's certs through `/all_addon_configs/...` (example: `/all_addon_configs/a0d7b954_nginxproxymanager/letsencrypt/live/npm-3/fullchain.pem`).
 - If a reverse proxy exposes different public ports than the add-on listeners, keep `https_port`/`mqtt_tls_port` as the add-on listener ports and set `advertised_https_port`/`advertised_mqtt_tls_port` to the public ports. The proxy must preserve the original `Host` header, and MQTT/TLS still needs a reachable port or a TCP/stream proxy.
 
+### Firmware updates
+
+The official app shows available firmware updates. Installing them from its Update button is off by default; set
+`ota_enable_install` to `true` and restart to allow it. `ota_allow_downgrade` also allows installing other catalog
+versions, older ones included, and needs `ota_enable_install` too. Downgrading was proven on one Qrevo Curv 2 Flow
+only. `ota_keep_previous_package` keeps the package files from before and after an install (about 300 MB each),
+which also end up in Home Assistant backups of the add-on.
+See [Firmware updates](../docs/firmware_updates.md) for the checks and limits.
+
 ### Camera TURN networking
 
 `turn_mode` supports `disabled` (default), `provided` (starts coturn), and

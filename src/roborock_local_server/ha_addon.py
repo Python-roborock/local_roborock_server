@@ -13,7 +13,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from .configure import hash_password
-from .config import LoggingConfig
+from .config import LoggingConfig, OtaConfig, _as_bool
 
 DEFAULT_OPTIONS: dict[str, Any] = {
     "stack_fqdn": "",
@@ -43,6 +43,9 @@ DEFAULT_OPTIONS: dict[str, Any] = {
     "turn_password": "",
     "turn_realm": "",
     "turn_ttl": 86400,
+    "ota_enable_install": OtaConfig.enable_install,
+    "ota_allow_downgrade": OtaConfig.allow_downgrade,
+    "ota_keep_previous_package": OtaConfig.keep_previous_package,
 }
 
 _HOST_RE = re.compile(r"^[a-z0-9.-]+$")
@@ -293,6 +296,13 @@ def _render_config_toml(
             _require_non_empty(value, field_name=field)
         turn_realm = turn_realm or turn_host
 
+    ota_enable_install = _as_bool(merged.get("ota_enable_install"), OtaConfig.enable_install)
+    ota_allow_downgrade = _as_bool(merged.get("ota_allow_downgrade"), OtaConfig.allow_downgrade)
+    ota_keep_previous_package = _as_bool(
+        merged.get("ota_keep_previous_package"),
+        OtaConfig.keep_previous_package,
+    )
+
     lines = [
         "[network]",
         f"stack_fqdn = {_toml_string(stack_fqdn)}",
@@ -372,6 +382,11 @@ def _render_config_toml(
             f"password = {_toml_string(turn_password)}",
             f"realm = {_toml_string(turn_realm)}",
             f"ttl = {turn_ttl}",
+            "",
+            "[ota]",
+            f"enable_install = {_toml_bool(ota_enable_install)}",
+            f"allow_downgrade = {_toml_bool(ota_allow_downgrade)}",
+            f"keep_previous_package = {_toml_bool(ota_keep_previous_package)}",
             "",
         ]
     )
