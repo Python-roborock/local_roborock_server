@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+from roborock_local_server.admin_settings import AdminSettingsStore
 from roborock_local_server.config import load_config
 from roborock_local_server.ha_addon import write_config_from_home_assistant_options
 
@@ -615,3 +616,40 @@ def test_empty_generated_turn_password_is_replaced_atomically(tmp_path, monkeypa
     write_config_from_home_assistant_options(options_path=options_path, config_path=tmp_path / "config.toml")
     assert replacements == [password_path]
     assert len(password_path.read_text()) >= 32
+
+
+def test_dashboard_toggles_survive_home_assistant_config_regeneration(tmp_path: Path) -> None:
+    options_path = tmp_path / "options.json"
+    config_path = tmp_path / "config.toml"
+    _write_options(
+        options_path,
+        {
+            "stack_fqdn": "api-roborock.example.com",
+            "tls_mode": "provided",
+            "cert_file": "/ssl/fullchain.pem",
+            "key_file": "/ssl/privkey.pem",
+            "admin_password": "super-secret-password",
+            "protocol_login_email": "user@example.com",
+            "protocol_login_pin": "123456",
+        },
+    )
+    settings_path = tmp_path / "state" / "admin_settings.json"
+
+    def start() -> AdminSettingsStore:
+        write_config_from_home_assistant_options(options_path=options_path, config_path=config_path)
+        admin = load_config(config_path).admin
+        return AdminSettingsStore(
+            settings_path,
+            config_values={
+                "protocol_auth_enabled": admin.protocol_auth_enabled,
+                "new_connections_enabled": admin.new_connections_enabled,
+            },
+        )
+
+    first = start()
+    first.set("protocol_auth_enabled", False, config_value=True)
+    first.set("new_connections_enabled", False, config_value=True)
+
+    restarted = start()
+    assert restarted.effective("protocol_auth_enabled", True) is False
+    assert restarted.effective("new_connections_enabled", True) is False

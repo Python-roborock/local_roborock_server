@@ -126,6 +126,36 @@ def test_metrics_auth_and_success(tmp_path: Path) -> None:
     assert "roborock_device_last_mqtt_timestamp_seconds" in body
 
 
+def test_toggle_gauges_follow_dashboard_changes_across_restart(tmp_path: Path) -> None:
+    # The dashboard keeps its toggles in state/admin_settings.json, not in
+    # config.toml, so the gauges must report the effective values.
+    config_file = write_release_config(tmp_path)
+    _append_metrics_config(config_file)
+    config = load_config(config_file)
+    paths = resolve_paths(config_file, config)
+    headers = {"Authorization": f"Bearer {METRICS_TOKEN}"}
+
+    supervisor = ReleaseSupervisor(config=config, paths=paths)
+    body = TestClient(supervisor.app).get("/metrics", headers=headers).text
+    assert "roborock_new_connections_enabled 1" in body
+    assert "roborock_protocol_auth_enabled 1" in body
+
+    supervisor.set_new_connections_enabled(False)
+    body = TestClient(supervisor.app).get("/metrics", headers=headers).text
+    assert "roborock_new_connections_enabled 0" in body
+    assert "roborock_protocol_auth_enabled 1" in body
+
+    supervisor.set_protocol_auth_enabled(False)
+    body = TestClient(supervisor.app).get("/metrics", headers=headers).text
+    assert "roborock_new_connections_enabled 0" in body
+    assert "roborock_protocol_auth_enabled 0" in body
+
+    restarted = ReleaseSupervisor(config=load_config(config_file), paths=paths)
+    body = TestClient(restarted.app).get("/metrics", headers=headers).text
+    assert "roborock_new_connections_enabled 0" in body
+    assert "roborock_protocol_auth_enabled 0" in body
+
+
 def test_public_key_metric_survives_restart_without_onboarding_steps(tmp_path: Path) -> None:
     # After a restart the persisted key state is reloaded, but the in-memory
     # onboarding steps (region, nc_prepare) are not — the metric must still be 1.
