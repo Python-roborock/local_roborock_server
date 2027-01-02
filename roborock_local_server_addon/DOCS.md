@@ -63,7 +63,8 @@ for upgrade behavior and storage estimates.
 The official app shows available firmware updates. Installing them from its Update button is off by default; set
 `ota_enable_install` to `true` and restart to allow it. `ota_allow_downgrade` also allows installing other catalog
 versions, older ones included, and needs `ota_enable_install` too. Downgrading was proven on one Qrevo Curv 2 Flow
-only. `ota_keep_previous_package` keeps the package files from before and after an install (about 300 MB each).
+only. `ota_keep_previous_package` keeps the package files from before and after an install (about 300 MB each),
+which also end up in Home Assistant backups of the add-on.
 See [Firmware updates](../docs/firmware_updates.md) for the checks and limits.
 
 ### Camera TURN networking
